@@ -1,6 +1,6 @@
 [package]
 name = "hyperforge"
-version = "2.0.1"
+version = "2.0.2"
 edition = "2021"
 authors = ["Timothy Kenneth"]
 description = "HyperForge - Universal HyperOS Optimizer, Live Telemetry & Benchmark Suite for Xiaomi, Redmi & POCO"
