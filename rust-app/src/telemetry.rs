@@ -445,6 +445,8 @@ pub fn parse_thermalservice(text: &str) -> ThermalServiceData {
     let mut cpu_max_any: Option<f32> = None;
     let mut ibat_raw: Option<f32> = None;
     let mut vbat_v: Option<f32> = None;
+    let mut in_live_hal = false;
+    let mut saw_cooling_section = false;
 
     for line in text.lines() {
         let l = line.trim();
@@ -454,7 +456,32 @@ pub fn parse_thermalservice(text: &str) -> ThermalServiceData {
             }
             continue;
         }
+        if l.starts_with("Current temperatures from HAL:") {
+            // Discard stale `Cached temperatures:` entries and switch strictly to live HAL readings
+            in_live_hal = true;
+            saw_cooling_section = false;
+            data.cpu_per_core.clear();
+            data.gpu_per_zone.clear();
+            data.npu_per_zone.clear();
+            data.extra_temps.clear();
+            data.battery_temp_c = None;
+            data.skin_temp_c = None;
+            cpu_max_any = None;
+            ibat_raw = None;
+            vbat_v = None;
+            continue;
+        }
+        if l.starts_with("Current cooling devices") || l.starts_with("Temperature thresholds") {
+            saw_cooling_section = true;
+            continue;
+        }
+        if saw_cooling_section {
+            continue;
+        }
         if let Some(inner) = l.strip_prefix("Temperature{") {
+            // If we haven't entered live HAL yet, we still allow fallback for devices/tests without the header;
+            // once `Current temperatures from HAL:` appears, stale cached entries are cleared above.
+            let _ = in_live_hal;
             let mut val: Option<f32> = None;
             let mut name: Option<&str> = None;
             for part in inner.trim_end_matches('}').split(',') {
@@ -1017,7 +1044,7 @@ impl TelemetryMonitor {
             "echo '===STAT==='; head -n 12 /proc/stat; \
             echo '===FREQ==='; grep '' /sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq 2>/dev/null; \
             echo '===MEM==='; head -n 25 /proc/meminfo; \
-            echo '===THERM==='; dumpsys thermalservice 2>/dev/null | head -n 60; \
+            echo '===THERM==='; dumpsys thermalservice 2>/dev/null | head -n 140; \
             echo '===TZ==='; grep '' /sys/class/thermal/thermal_zone*/temp 2>/dev/null; \
             echo '===PWR==='; grep '' /sys/class/power_supply/battery/current_now /sys/class/power_supply/battery/voltage_now 2>/dev/null; \
             echo '===GPUU==='; grep '' /sys/class/kgsl/kgsl-3d0/gpubusy /sys/module/ged/parameters/gpu_loading /proc/mali/utilization 2>/dev/null",
@@ -1971,6 +1998,22 @@ Temperature{mValue=39.4, mType=2, mName=battery, mStatus=0}
         assert_eq!(tm.gpu_temp_c, Some(52.8));
         assert_eq!(tm.skin_temp_c, Some(43.0));
         assert_eq!(tm.battery_temp_c, Some(39.4));
+
+        // Verify stale `Cached temperatures:` never leak into live `Current temperatures from HAL:`
+        let cached_vs_live = "\
+Thermal Status: 0
+Cached temperatures:
+\tTemperature{mValue=81.7, mType=0, mName=CPU1, mStatus=0}
+\tTemperature{mValue=84.0, mType=0, mName=CPU0, mStatus=0}
+Current temperatures from HAL:
+\tTemperature{mValue=65.6, mType=0, mName=CPU0, mStatus=0}
+\tTemperature{mValue=64.8, mType=0, mName=CPU1, mStatus=0}
+Current cooling devices from HAL:
+\tCoolingDevice{mValue=0, mType=2, mName=cpufreq-cpu1}
+";
+        let tl = parse_thermalservice(cached_vs_live);
+        assert_eq!(tl.cpu_per_core.get(&0), Some(&65.6));
+        assert_eq!(tl.cpu_per_core.get(&1), Some(&64.8));
     }
 
     #[test]
