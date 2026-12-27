@@ -234,3 +234,11 @@ pub fn apply_windows_titlebar(window_title: &str, dark: bool) -> bool {
 pub fn apply_windows_titlebar(_window_title: &str, _dark: bool) -> bool {
     true
 }
+
+pub fn app_icon() -> egui::IconData {
+    egui::IconData {
+        rgba: include_bytes!("../../assets/icon_64.rgba").to_vec(),
+        width: 64,
+        height: 64,
+    }
+}
