@@ -1,0 +1,29 @@
+# Rust build artifacts
+rust-app/target/
+**/*.rs.bk
+
+# Packaged binaries, ADB tools & temporary builds
+dist/
+build/
+release-stage/
+adb/
+*.exe
+*.zip
+*.dll
+
+# Legacy Python prototype files (kept local, excluded from Rust release repo)
+core/
+ui/
+tests/
+build_exe.py
+pocooptimize.py
+PocoF7Optimizer.spec
+requirements.txt
+__pycache__/
+*.pyc
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

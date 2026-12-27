@@ -1,0 +1,614 @@
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const FAILURE_MARKERS: &[&str] = &[
+    "SecurityException",
+    "Failure [",
+    "Exception occurred while executing",
+    "Unknown package",
+    "error: device",
+    "error: more than one device",
+    "error: closed",
+    "inaccessible or not found",
+];
+
+#[derive(Debug, Clone)]
+pub struct AdbResult {
+    pub ok: bool,
+    pub returncode: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl AdbResult {
+    pub fn combined(&self) -> String {
+        match (self.stdout.is_empty(), self.stderr.is_empty()) {
+            (false, false) => format!("{}\n{}", self.stdout, self.stderr),
+            (false, true) => self.stdout.clone(),
+            (true, false) => self.stderr.clone(),
+            (true, true) => String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DeviceEntry {
+    pub serial: String,
+    pub state: String,
+    pub model: String,
+    pub product: String,
+}
+
+impl DeviceEntry {
+    pub fn is_wireless(&self) -> bool {
+        self.serial.contains(':') || self.serial.contains("._adb-tls-connect.")
+    }
+
+    pub fn transport_tag(&self) -> &'static str {
+        if self.is_wireless() { "Wi-Fi" } else { "USB" }
+    }
+
+    pub fn display_name(&self) -> String {
+        let label = if !self.model.is_empty() {
+            &self.model
+        } else if !self.product.is_empty() {
+            &self.product
+        } else {
+            &self.serial
+        };
+        if self.state != "device" {
+            format!("[{}] {} ({}) [{}]", self.transport_tag(), label, self.serial, self.state)
+        } else {
+            format!("[{}] {} ({})", self.transport_tag(), label, self.serial)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct DeviceInfo {
+    pub serial: String,
+    pub brand: String,
+    pub codename: String,
+    pub model: String,
+    pub android_version: String,
+    pub hyperos_version: String,
+    pub soc: String,
+    pub max_refresh_hz: u32,
+    pub battery_level: Option<i32>,
+    pub battery_temp_c: Option<f32>,
+    pub battery_health: String,
+    pub battery_status: String,
+    pub storage_summary: String,
+    pub settings: HashMap<String, String>,
+}
+
+pub fn find_adb_binary(custom: Option<&str>) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(p) = custom {
+        if !p.trim().is_empty() {
+            candidates.push(PathBuf::from(p));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("adb").join("adb.exe"));
+            candidates.push(dir.join("platform-tools").join("adb.exe"));
+            candidates.push(dir.join("adb.exe"));
+        }
+    }
+    // Prefer modern platform-tools over legacy C:\Windows\adb.exe (v40)
+    candidates.push(PathBuf::from(r"C:\adb\adb.exe"));
+    candidates.push(PathBuf::from(r"C:\platform-tools\adb.exe"));
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        candidates.push(
+            PathBuf::from(local)
+                .join("Android")
+                .join("Sdk")
+                .join("platform-tools")
+                .join("adb.exe"),
+        );
+    }
+    if let Ok(path_env) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            let p = dir.join("adb.exe");
+            if p.is_file() {
+                candidates.push(p);
+            }
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn has_failure_marker(stdout: &str, stderr: &str) -> bool {
+    let combined = format!("{}\n{}", stdout, stderr);
+    FAILURE_MARKERS.iter().any(|m| combined.contains(m))
+}
+
+#[derive(Debug, Clone)]
+pub struct AdbClient {
+    pub adb_path: Option<PathBuf>,
+    pub serial: Option<String>,
+}
+
+impl AdbClient {
+    pub fn new(custom_path: Option<&str>) -> Self {
+        Self {
+            adb_path: find_adb_binary(custom_path),
+            serial: None,
+        }
+    }
+
+    pub fn short_path_label(&self) -> String {
+        match &self.adb_path {
+            Some(p) => {
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("adb.exe");
+                let parent = p
+                    .parent()
+                    .and_then(|d| d.file_name())
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("");
+                if parent.is_empty() {
+                    format!("ADB: {}", name)
+                } else {
+                    format!("ADB: {}\\{}", parent, name)
+                }
+            }
+            None => "ADB not found".to_string(),
+        }
+    }
+
+    fn base_cmd(&self, use_serial: bool) -> Option<Command> {
+        let bin = self.adb_path.as_ref()?;
+        let mut cmd = Command::new(bin);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        if use_serial {
+            if let Some(s) = &self.serial {
+                cmd.arg("-s").arg(s);
+            }
+        }
+        Some(cmd)
+    }
+
+    pub fn run(&self, args: &[&str], use_serial: bool) -> AdbResult {
+        let Some(mut cmd) = self.base_cmd(use_serial) else {
+            return AdbResult {
+                ok: false,
+                returncode: -1,
+                stdout: String::new(),
+                stderr: "ADB binary not found. Place adb.exe next to HyperForge or in C:\\adb.".into(),
+            };
+        };
+        cmd.args(args);
+        match cmd.output() {
+            Ok(out) => {
+                let code = out.status.code().unwrap_or(-1);
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let ok = code == 0 && !has_failure_marker(&stdout, &stderr);
+                AdbResult {
+                    ok,
+                    returncode: code,
+                    stdout,
+                    stderr,
+                }
+            }
+            Err(e) => AdbResult {
+                ok: false,
+                returncode: -1,
+                stdout: String::new(),
+                stderr: e.to_string(),
+            },
+        }
+    }
+
+    pub fn shell(&self, shell_args: &[&str]) -> AdbResult {
+        let mut args = Vec::with_capacity(shell_args.len() + 1);
+        args.push("shell");
+        args.extend_from_slice(shell_args);
+        self.run(&args, true)
+    }
+
+    pub fn list_devices(&self) -> Result<Vec<DeviceEntry>, String> {
+        let res = self.run(&["devices", "-l"], false);
+        if res.returncode != 0 {
+            return Err(if !res.stderr.is_empty() {
+                res.stderr
+            } else {
+                "Failed to query ADB devices.".into()
+            });
+        }
+        Ok(parse_devices_output(&res.stdout))
+    }
+
+    pub fn get_prop(&self, prop: &str) -> String {
+        let res = self.shell(&["getprop", prop]);
+        if res.ok { res.stdout } else { String::new() }
+    }
+
+    pub fn get_setting(&self, ns: &str, key: &str) -> String {
+        let res = self.shell(&["settings", "get", ns, key]);
+        if !res.ok {
+            "unknown".into()
+        } else if res.stdout.is_empty() {
+            "null".into()
+        } else {
+            res.stdout
+        }
+    }
+
+    pub fn detect_max_refresh_hz(&self) -> u32 {
+        let res = self.shell(&["dumpsys display 2>/dev/null | grep -E 'fps=|vsyncRate' | head -n 20"]);
+        if res.ok {
+            let mut max_hz: u32 = 60;
+            for tok in res.stdout.split(|c: char| !c.is_ascii_digit() && c != '.') {
+                if let Ok(v) = tok.parse::<f32>() {
+                    let r = v.round() as u32;
+                    if matches!(r, 60 | 90 | 120 | 144 | 165) && r > max_hz {
+                        max_hz = r;
+                    }
+                }
+            }
+            if max_hz >= 60 {
+                return max_hz;
+            }
+        }
+        120
+    }
+
+    pub fn get_device_info(&self) -> DeviceInfo {
+        let mut info = DeviceInfo {
+            serial: self.serial.clone().unwrap_or_default(),
+            brand: "-".into(),
+            codename: "-".into(),
+            model: "Not connected".into(),
+            android_version: "-".into(),
+            hyperos_version: "-".into(),
+            soc: "-".into(),
+            max_refresh_hz: 120,
+            battery_health: "-".into(),
+            battery_status: "-".into(),
+            storage_summary: "-".into(),
+            ..Default::default()
+        };
+        if self.serial.is_none() {
+            return info;
+        }
+
+        let brand = self.get_prop("ro.product.brand");
+        if !brand.is_empty() {
+            info.brand = brand;
+        }
+        let codename = self.get_prop("ro.product.device");
+        if !codename.is_empty() {
+            info.codename = codename;
+        }
+        let market = self.get_prop("ro.product.marketname");
+        let model = self.get_prop("ro.product.model");
+        info.model = match (market.is_empty(), model.is_empty()) {
+            (false, false) if market.to_lowercase() != model.to_lowercase() => {
+                format!("{} ({})", market, model)
+            }
+            (false, _) => market,
+            (_, false) => model,
+            _ => "Android Device".into(),
+        };
+
+        let andr = self.get_prop("ro.build.version.release");
+        if !andr.is_empty() {
+            info.android_version = andr;
+        }
+        let hos = {
+            let a = self.get_prop("ro.mi.os.version.name");
+            if a.is_empty() {
+                self.get_prop("ro.miui.ui.version.name")
+            } else {
+                a
+            }
+        };
+        let inc = self.get_prop("ro.build.version.incremental");
+        info.hyperos_version = match (hos.is_empty(), inc.is_empty()) {
+            (false, false) => format!("{} ({})", hos, inc),
+            (false, true) => hos,
+            (true, false) => inc,
+            _ => "-".into(),
+        };
+        let soc = {
+            let a = self.get_prop("ro.soc.model");
+            if !a.is_empty() {
+                a
+            } else {
+                let b = self.get_prop("ro.board.platform");
+                if !b.is_empty() {
+                    b
+                } else {
+                    self.get_prop("ro.hardware")
+                }
+            }
+        };
+        if !soc.is_empty() {
+            info.soc = soc;
+        }
+        info.max_refresh_hz = self.detect_max_refresh_hz();
+
+        // Battery
+        let bat = self.shell(&["dumpsys", "battery"]);
+        if bat.ok {
+            for line in bat.stdout.lines() {
+                if let Some((k, v)) = line.split_once(':') {
+                    let k = k.trim();
+                    let v = v.trim();
+                    match k {
+                        "level" => info.battery_level = v.parse::<i32>().ok(),
+                        "temperature" => {
+                            if let Ok(t) = v.parse::<f32>() {
+                                info.battery_temp_c = Some((t / 10.0 * 10.0).round() / 10.0);
+                            }
+                        }
+                        "health" => {
+                            info.battery_health = match v {
+                                "2" => "Good",
+                                "3" => "Overheat",
+                                "4" => "Dead",
+                                "5" => "Over Voltage",
+                                "7" => "Cold",
+                                _ => "Unknown",
+                            }
+                            .into();
+                        }
+                        "status" => {
+                            info.battery_status = match v {
+                                "2" => "Charging",
+                                "3" => "Discharging",
+                                "4" => "Not Charging",
+                                "5" => "Full",
+                                _ => "Unknown",
+                            }
+                            .into();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        // Storage
+        let df = self.shell(&["df", "-h", "/data"]);
+        if df.ok {
+            if let Some(last) = df.stdout.lines().rfind(|l| !l.trim().is_empty()) {
+                let cols: Vec<&str> = last.split_whitespace().collect();
+                if cols.len() >= 5 {
+                    info.storage_summary = format!("{} / {} ({} used)", cols[2], cols[1], cols[4]);
+                }
+            }
+        }
+
+        // Live settings readback
+        for (ns, key) in [
+            ("system", "min_refresh_rate"),
+            ("system", "peak_refresh_rate"),
+            ("system", "user_refresh_rate"),
+            ("global", "window_animation_scale"),
+            ("global", "transition_animation_scale"),
+            ("global", "animator_duration_scale"),
+            ("global", "disable_window_blurs"),
+            ("global", "cached_apps_freezer"),
+            ("global", "ram_expand_size"),
+        ] {
+            info.settings.insert(key.into(), self.get_setting(ns, key));
+        }
+
+        let all_res = self.shell(&["pm", "list", "packages"]);
+        let dis_res = self.shell(&["pm", "list", "packages", "-d"]);
+        if all_res.ok {
+            let mut msa = "Removed".to_string();
+            for pkg in ["com.miui.msa.global", "com.miui.systemAdSolution"] {
+                let needle = format!("package:{}", pkg);
+                if dis_res.ok && dis_res.stdout.lines().any(|l| l.trim() == needle) {
+                    msa = format!("Disabled ({})", pkg);
+                    break;
+                }
+                if all_res.stdout.lines().any(|l| l.trim() == needle) {
+                    msa = format!("Active ({})", pkg);
+                    break;
+                }
+            }
+            info.settings.insert("msa_status".into(), msa);
+        }
+
+        info
+    }
+
+    pub fn enable_tcpip(&self, port: u16) -> AdbResult {
+        let p = port.to_string();
+        self.run(&["tcpip", &p], true)
+    }
+
+    pub fn detect_wifi_ip(&self) -> Option<String> {
+        // 1. Prefer clean IPv4 on wlan0
+        let r4 = self.shell(&["ip -4 -o addr show wlan0 2>/dev/null || ip route 2>/dev/null"]);
+        if r4.ok {
+            for line in r4.stdout.lines() {
+                if let Some(idx) = line.find("inet ") {
+                    let tok = line[idx + 5..].split_whitespace().next().unwrap_or("");
+                    let ip = tok.split('/').next().unwrap_or("").trim();
+                    if !ip.is_empty() && !ip.starts_with("127.") {
+                        return Some(ip.to_string());
+                    }
+                }
+                if line.contains("wlan0") {
+                    if let Some(idx) = line.find("src ") {
+                        let ip = line[idx + 4..].split_whitespace().next().unwrap_or("").trim();
+                        if !ip.is_empty() && !ip.starts_with("127.") {
+                            return Some(ip.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        // 2. Fallback to global IPv6 on wlan0 (bracketed automatically on connect)
+        let r6 = self.shell(&["ip -6 -o addr show wlan0 scope global 2>/dev/null"]);
+        if r6.ok {
+            for line in r6.stdout.lines() {
+                if let Some(idx) = line.find("inet6 ") {
+                    let tok = line[idx + 6..].split_whitespace().next().unwrap_or("");
+                    let ip = tok.split('/').next().unwrap_or("").trim();
+                    if !ip.is_empty() && !ip.starts_with("fe80") {
+                        return Some(ip.to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn connect_wireless(&self, ip_port: &str) -> AdbResult {
+        let raw = ip_port.trim();
+        let target = if raw.starts_with('[') {
+            if raw.contains("]:") {
+                raw.to_string()
+            } else {
+                format!("{}:5555", raw)
+            }
+        } else if raw.matches(':').count() > 1 {
+            // Bare IPv6 address -> wrap in brackets for adb connect [ipv6]:5555
+            format!("[{}]:5555", raw)
+        } else if raw.contains(':') {
+            raw.to_string()
+        } else {
+            format!("{}:5555", raw)
+        };
+        self.run(&["connect", &target], false)
+    }
+
+    pub fn install_apk(&self, apk_path: &Path) -> AdbResult {
+        let p = apk_path.to_string_lossy().to_string();
+        self.run(&["install", "-r", &p], true)
+    }
+
+    pub fn reboot(&self, mode: &str) -> AdbResult {
+        if mode.is_empty() || mode == "system" {
+            self.run(&["reboot"], true)
+        } else {
+            self.run(&["reboot", mode], true)
+        }
+    }
+
+    pub fn whitelist_doze(&self, pkg: &str) -> AdbResult {
+        let arg = format!("+{}", pkg.trim());
+        self.shell(&["dumpsys", "deviceidle", "whitelist", &arg])
+    }
+
+    pub fn exit_dev_mode(&self) -> AdbResult {
+        // Run all 3 flags in one atomic phone-side shell command so turning off adb_enabled
+        // doesn't cut off the remaining flags mid-flight.
+        let res = self.shell(&[
+            "settings put global adb_wifi_enabled 0; settings put global development_settings_enabled 0; settings put global adb_enabled 0",
+        ]);
+        let _ = self.run(&["disconnect"], false);
+        res
+    }
+
+    pub fn capture_screenshot(&self, dest: &Path) -> Result<String, String> {
+        let Some(mut cmd) = self.base_cmd(true) else {
+            return Err("ADB binary not found.".into());
+        };
+        cmd.args(["exec-out", "screencap", "-p"]);
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        if !out.status.success() || !out.stdout.starts_with(&[0x89, b'P', b'N', b'G']) {
+            return Err("Failed to capture PNG screenshot from device.".into());
+        }
+        std::fs::write(dest, &out.stdout).map_err(|e| e.to_string())?;
+        Ok(dest.display().to_string())
+    }
+}
+
+pub fn check_github_latest_release(repo: &str) -> Result<String, String> {
+    // Zero-dependency HTTPS check via Windows built-in curl.exe
+    let url = format!("https://api.github.com/repos/{}/releases/latest", repo);
+    let mut cmd = Command::new("curl.exe");
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.args([
+        "-sS",
+        "-m",
+        "8",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-H",
+        "User-Agent: HyperForge",
+        &url,
+    ]);
+    let out = cmd.output().map_err(|e| format!("Network check failed: {}", e))?;
+    let body = String::from_utf8_lossy(&out.stdout);
+    let v: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|_| "No published GitHub release found yet (or offline).".to_string())?;
+    if let Some(tag) = v.get("tag_name").and_then(|t| t.as_str()) {
+        Ok(tag.to_string())
+    } else if let Some(msg) = v.get("message").and_then(|m| m.as_str()) {
+        Err(format!("GitHub API: {}", msg))
+    } else {
+        Err("Unable to parse release metadata.".into())
+    }
+}
+
+pub fn parse_devices_output(stdout: &str) -> Vec<DeviceEntry> {
+    let mut devices = Vec::new();
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with("List of devices") || line.starts_with("* ") {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let serial = parts[0].to_string();
+        let state = parts[1].to_string();
+        if !matches!(
+            state.as_str(),
+            "device" | "unauthorized" | "offline" | "recovery" | "sideload"
+        ) {
+            continue;
+        }
+        let mut model = String::new();
+        let mut product = String::new();
+        for tok in &parts[2..] {
+            if let Some(m) = tok.strip_prefix("model:") {
+                model = m.replace('_', " ");
+            } else if let Some(p) = tok.strip_prefix("product:") {
+                product = p.to_string();
+            }
+        }
+        devices.push(DeviceEntry {
+            serial,
+            state,
+            model,
+            product,
+        });
+    }
+    devices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_multiple_adb_devices() {
+        let sample = "List of devices attached\nabc123 device product:onyx model:25053PC47G\n999 unauthorized usb:1-1\n";
+        let devs = parse_devices_output(sample);
+        assert_eq!(devs.len(), 2);
+        assert_eq!(devs[0].serial, "abc123");
+        assert_eq!(devs[0].model, "25053PC47G");
+        assert_eq!(devs[1].state, "unauthorized");
+    }
+}

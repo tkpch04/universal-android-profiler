@@ -1,0 +1,31 @@
+[package]
+name = "hyperforge"
+version = "2.0.0"
+edition = "2021"
+authors = ["Timothy Kenneth"]
+description = "HyperForge - Universal HyperOS Optimizer, Live Telemetry & Benchmark Suite for Xiaomi, Redmi & POCO"
+
+[[bin]]
+name = "HyperForge"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.31"
+egui = "0.31"
+egui_plot = "0.31"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+strip = true

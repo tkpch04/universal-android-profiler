@@ -1,0 +1,90 @@
+name: Build and Release Windows Package
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build Windows x64 Release
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-app
+
+      - name: Run unit tests
+        working-directory: rust-app
+        run: cargo test --verbose
+
+      - name: Build release binary
+        working-directory: rust-app
+        run: cargo build --release --verbose
+
+      - name: Download and bundle Google Platform-Tools (ADB)
+        run: |
+          $stage = Join-Path $PWD "release-stage"
+          $adbDir = Join-Path $stage "adb"
+          New-Item -ItemType Directory -Force -Path $adbDir | Out-Null
+
+          $ptZip = Join-Path $env:RUNNER_TEMP "platform-tools-latest-windows.zip"
+          $ptExtract = Join-Path $env:RUNNER_TEMP "platform-tools-extract"
+          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile $ptZip -UseBasicParsing
+          Expand-Archive -Path $ptZip -DestinationPath $ptExtract -Force
+
+          foreach ($file in @("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll")) {
+            $src = Join-Path $ptExtract "platform-tools\$file"
+            if (-not (Test-Path $src)) {
+              throw "Missing required ADB binary: $src"
+            }
+            Copy-Item -Path $src -Destination (Join-Path $adbDir $file) -Force
+          }
+
+          Copy-Item -Path "rust-app\target\release\HyperForge.exe" -Destination (Join-Path $stage "HyperForge.exe") -Force
+          Copy-Item -Path "README.md" -Destination (Join-Path $stage "README.md") -Force
+          if (Test-Path "LICENSE") {
+            Copy-Item -Path "LICENSE" -Destination (Join-Path $stage "LICENSE") -Force
+          }
+
+      - name: Package release ZIP
+        id: package
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $env:GITHUB_REF_NAME
+          } else {
+            "dev-" + $env:GITHUB_SHA.Substring(0, 7)
+          }
+          $zipName = "HyperForge-$tag-windows-x64.zip"
+          Compress-Archive -Path "release-stage\*" -DestinationPath $zipName -Force
+          $sizeMb = [math]::Round((Get-Item $zipName).Length / 1MB, 2)
+          Write-Host "Packaged $zipName ($sizeMb MB)"
+          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HyperForge-windows-x64
+          path: ${{ steps.package.outputs.zip_name }}
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.package.outputs.zip_name }}
+          generate_release_notes: true
