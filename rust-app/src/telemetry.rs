@@ -56,6 +56,8 @@ pub struct PerfSample {
     pub cpu_temp_c: Option<f32>,
     pub gpu_temp_c: Option<f32>,
     pub gpu_util_pct: Option<f32>,
+    pub gpu_clock_mhz: Option<u32>,
+    pub gpu_vram_mb: Option<f32>,
     pub battery_temp_c: Option<f32>,
     pub skin_temp_c: Option<f32>,
     pub power_w: Option<f32>,
@@ -103,6 +105,8 @@ pub struct SessionSummary {
     pub peak_gpu_temp_c: Option<f32>,
     pub avg_gpu_util_pct: Option<f32>,
     pub peak_gpu_util_pct: Option<f32>,
+    pub peak_gpu_clock_mhz: Option<u32>,
+    pub peak_gpu_vram_mb: Option<f32>,
     pub avg_skin_temp_c: Option<f32>,
     pub peak_skin_temp_c: Option<f32>,
     pub avg_battery_temp_c: Option<f32>,
@@ -404,6 +408,53 @@ pub fn parse_sysfs_power(text: &str) -> (Option<f32>, Option<f32>, Option<f32>) 
         }
     }
     normalize_battery_power(raw_cur, raw_volt)
+}
+
+/// Gracefully parses GPU clock frequency (MHz) from Qualcomm kgsl / devfreq sysfs nodes.
+/// Handles Hz (> 10_000_000), kHz (> 10_000), and MHz. Returns `None` when denied/unavailable.
+pub fn parse_gpu_clock_mhz(text: &str) -> Option<u32> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (_, val) = trimmed.split_once(':').unwrap_or(("", trimmed));
+        let val = val.trim();
+        if val.is_empty() || val.to_lowercase().contains("denied") || val.to_lowercase().contains("no such") {
+            continue;
+        }
+        if let Some(tok) = val.split_whitespace().next() {
+            if let Ok(raw) = tok.parse::<u64>() {
+                let mhz = if raw > 10_000_000 {
+                    (raw / 1_000_000) as u32
+                } else if raw > 10_000 {
+                    (raw / 1_000) as u32
+                } else {
+                    raw as u32
+                };
+                if (50..=3000).contains(&mhz) {
+                    return Some(mhz);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parses live global GPU VRAM allocation (MB) from `dumpsys gpu` (`Global total: <bytes>`).
+pub fn parse_gpu_vram_mb(text: &str) -> Option<f32> {
+    for line in text.lines() {
+        if let Some((_, rest)) = line.split_once("Global total:") {
+            if let Some(tok) = rest.split_whitespace().next() {
+                if let Ok(bytes) = tok.parse::<u64>() {
+                    if bytes > 0 {
+                        return Some(round1(bytes as f32 / (1024.0 * 1024.0)));
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Gracefully parses GPU utilization across Qualcomm (kgsl gpubusy), MediaTek (ged gpu_loading), and Mali.
@@ -815,6 +866,8 @@ pub fn compute_summary(samples: &[PerfSample]) -> SessionSummary {
     let cpu_temps: Vec<f32> = samples.iter().filter_map(|s| s.cpu_temp_c).collect();
     let gpu_temps: Vec<f32> = samples.iter().filter_map(|s| s.gpu_temp_c).collect();
     let gpu_utils: Vec<f32> = samples.iter().filter_map(|s| s.gpu_util_pct).collect();
+    let peak_gpu_clock_mhz = samples.iter().filter_map(|s| s.gpu_clock_mhz).max();
+    let peak_gpu_vram_mb = samples.iter().filter_map(|s| s.gpu_vram_mb).reduce(f32::max);
     let skin_temps: Vec<f32> = samples.iter().filter_map(|s| s.skin_temp_c).collect();
     let batt_temps: Vec<f32> = samples.iter().filter_map(|s| s.battery_temp_c).collect();
 
@@ -857,6 +910,8 @@ pub fn compute_summary(samples: &[PerfSample]) -> SessionSummary {
         peak_gpu_temp_c: gpu_temps.into_iter().reduce(f32::max),
         avg_gpu_util_pct: avg_opt(&gpu_utils),
         peak_gpu_util_pct: gpu_utils.into_iter().reduce(f32::max),
+        peak_gpu_clock_mhz,
+        peak_gpu_vram_mb,
         avg_skin_temp_c: avg_opt(&skin_temps),
         peak_skin_temp_c: skin_temps.into_iter().reduce(f32::max),
         avg_battery_temp_c: avg_opt(&batt_temps),
@@ -887,6 +942,7 @@ pub struct TelemetryMonitor {
     last_batt_level: Option<i32>,
     last_batt_temp: Option<f32>,
     last_batt_volt: Option<f32>,
+    last_gpu_vram_mb: Option<f32>,
     last_fg_pkg: String,
 }
 
@@ -909,6 +965,7 @@ impl TelemetryMonitor {
             last_batt_level: None,
             last_batt_temp: None,
             last_batt_volt: None,
+            last_gpu_vram_mb: None,
             last_fg_pkg: "unknown".into(),
         }
     }
@@ -1047,11 +1104,13 @@ impl TelemetryMonitor {
             echo '===THERM==='; dumpsys thermalservice 2>/dev/null | head -n 140; \
             echo '===TZ==='; grep '' /sys/class/thermal/thermal_zone*/temp 2>/dev/null; \
             echo '===PWR==='; grep '' /sys/class/power_supply/battery/current_now /sys/class/power_supply/battery/voltage_now 2>/dev/null; \
-            echo '===GPUU==='; grep '' /sys/class/kgsl/kgsl-3d0/gpubusy /sys/module/ged/parameters/gpu_loading /proc/mali/utilization 2>/dev/null",
+            echo '===GPUU==='; grep '' /sys/class/kgsl/kgsl-3d0/gpubusy /sys/module/ged/parameters/gpu_loading /proc/mali/utilization 2>/dev/null; \
+            echo '===GPUC==='; grep '' /sys/class/kgsl/kgsl-3d0/clock_mhz /sys/class/kgsl/kgsl-3d0/gpuclk /sys/class/devfreq/*kgsl*/cur_freq /sys/class/devfreq/*gpu*/cur_freq 2>/dev/null",
         );
         if refresh_meta {
             batch.push_str(
                 "; echo '===BATT==='; dumpsys battery 2>/dev/null | grep -E 'level:|temperature:|voltage:'; \
+                echo '===GPUV==='; dumpsys gpu 2>/dev/null | grep -m1 'Global total:'; \
                 echo '===FG==='; dumpsys window displays 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 4",
             );
         }
@@ -1147,6 +1206,12 @@ impl TelemetryMonitor {
         let (sysfs_ma, sysfs_v, sysfs_w) =
             parse_sysfs_power(sections.get("PWR").map(|s| s.as_str()).unwrap_or(""));
         let gpu_util_pct = parse_gpu_utilization(sections.get("GPUU").map(|s| s.as_str()).unwrap_or(""));
+        let gpu_clock_mhz = parse_gpu_clock_mhz(sections.get("GPUC").map(|s| s.as_str()).unwrap_or(""));
+        if let Some(gpuv_sec) = sections.get("GPUV") {
+            if let Some(vram) = parse_gpu_vram_mb(gpuv_sec) {
+                self.last_gpu_vram_mb = Some(vram);
+            }
+        }
 
         // Prioritize `dumpsys thermalservice` (Android 15/16 SELinux-resilient) and backfill missing zones from `/sys/class/thermal/`.
         let cpu_temp_c = therm.cpu_temp_c.or(tz.cpu_temp_c);
@@ -1317,6 +1382,8 @@ impl TelemetryMonitor {
             cpu_temp_c,
             gpu_temp_c,
             gpu_util_pct,
+            gpu_clock_mhz,
+            gpu_vram_mb: self.last_gpu_vram_mb,
             battery_temp_c: therm.battery_temp_c.or(batt_temp_live).or(tz.battery_temp_c),
             skin_temp_c: therm.skin_temp_c.or(tz.skin_temp_c),
             power_w,
@@ -1340,12 +1407,12 @@ impl TelemetryMonitor {
 
 pub fn export_csv(samples: &[PerfSample], path: &Path) -> Result<(), String> {
     let mut out = String::from(
-        "timestamp,wall_time,package,fps,frame_time_ms,jank_count,big_jank_count,cpu_pct,cpu_max_mhz,cpu_temp_c,gpu_temp_c,gpu_util_pct,skin_temp_c,battery_temp_c,power_w,current_ma,voltage_v,battery_level,thermal_status,ram_used_mb,ram_total_mb,app_ram_mb\n",
+        "timestamp,wall_time,package,fps,frame_time_ms,jank_count,big_jank_count,cpu_pct,cpu_max_mhz,cpu_temp_c,gpu_temp_c,gpu_util_pct,gpu_clock_mhz,gpu_vram_mb,skin_temp_c,battery_temp_c,power_w,current_ma,voltage_v,battery_level,thermal_status,ram_used_mb,ram_total_mb,app_ram_mb\n",
     );
     let opt = |v: Option<f32>| v.map(|x| x.to_string()).unwrap_or_default();
     for s in samples {
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             s.timestamp,
             s.wall_time,
             s.package,
@@ -1358,6 +1425,8 @@ pub fn export_csv(samples: &[PerfSample], path: &Path) -> Result<(), String> {
             opt(s.cpu_temp_c),
             opt(s.gpu_temp_c),
             opt(s.gpu_util_pct),
+            s.gpu_clock_mhz.map(|x| x.to_string()).unwrap_or_default(),
+            opt(s.gpu_vram_mb),
             opt(s.skin_temp_c),
             opt(s.battery_temp_c),
             opt(s.power_w),
@@ -1458,6 +1527,16 @@ pub fn export_html_report(
     if let (Some(avg_u), Some(pk_u)) = (summary.avg_gpu_util_pct, summary.peak_gpu_util_pct) {
         gpu_rows_html.push_str(&format!(
             "<tr><td><b>GPU Utilization</b></td><td class='c-cyan'>Avg {avg_u:.1}% / Peak {pk_u:.1}%</td></tr>"
+        ));
+    }
+    if let Some(pk_clk) = summary.peak_gpu_clock_mhz {
+        gpu_rows_html.push_str(&format!(
+            "<tr><td><b>Peak GPU Clock</b></td><td class='c-cyan'>{pk_clk} MHz</td></tr>"
+        ));
+    }
+    if let Some(pk_vram) = summary.peak_gpu_vram_mb {
+        gpu_rows_html.push_str(&format!(
+            "<tr><td><b>Peak GPU VRAM</b></td><td class='c-cyan'>{pk_vram:.1} MB</td></tr>"
         ));
     }
     if gpu_peaks.is_empty() && gpu_rows_html.is_empty() {
@@ -2050,6 +2129,14 @@ Current cooling devices from HAL:
         );
         assert_eq!(parse_gpu_utilization(""), None);
         assert_eq!(parse_gpu_utilization("Permission denied"), None);
+
+        assert_eq!(parse_gpu_clock_mhz("/sys/class/kgsl/kgsl-3d0/gpuclk: 850000000"), Some(850));
+        assert_eq!(parse_gpu_clock_mhz("/sys/class/kgsl/kgsl-3d0/clock_mhz: 950"), Some(950));
+        assert_eq!(parse_gpu_clock_mhz("/sys/class/devfreq/gpu/cur_freq: 680000"), Some(680));
+        assert_eq!(parse_gpu_clock_mhz("Permission denied"), None);
+
+        assert_eq!(parse_gpu_vram_mb("Global total: 988000256"), Some(942.2));
+        assert_eq!(parse_gpu_vram_mb(""), None);
     }
 
     #[test]

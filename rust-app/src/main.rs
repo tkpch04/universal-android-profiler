@@ -1620,11 +1620,14 @@ impl HyperForgeApp {
                 "GPU & RENDERER",
                 {
                     let util_s = latest.as_ref().and_then(|s| s.gpu_util_pct);
-                    match (gpu_t_val, util_s) {
-                        (Some(t), Some(u)) => format!("{:>4.1} C  {:>3.0}%", t, u),
-                        (Some(t), None) => format!("{:>4.1} C", t),
-                        (None, Some(u)) => format!("{:>3.0}%", u),
-                        (None, None) => "--.- C".into(),
+                    let clk_s = latest.as_ref().and_then(|s| s.gpu_clock_mhz);
+                    match (gpu_t_val, util_s, clk_s) {
+                        (Some(t), Some(u), _) => format!("{:>4.1} C  {:>3.0}%", t, u),
+                        (Some(t), None, Some(c)) => format!("{:>4.1} C  {:>4} MHz", t, c),
+                        (Some(t), None, None) => format!("{:>4.1} C", t),
+                        (None, Some(u), _) => format!("{:>3.0}%", u),
+                        (None, None, Some(c)) => format!("{:>4} MHz", c),
+                        (None, None, None) => "--.- C".into(),
                     }
                 },
                 gpu_t_val.map(|t| semantic_temp_text(p, t)).unwrap_or(p.text_primary),
@@ -1632,10 +1635,16 @@ impl HyperForgeApp {
                     .as_ref()
                     .map(|s| {
                         let short_gpu = s.gpu_model.split(',').next().unwrap_or("GPU").trim();
-                        if short_gpu.is_empty() {
-                            format!("{} GPU zones", self.gpu_agg.len())
+                        let base = if short_gpu.is_empty() {
+                            format!("{}z", self.gpu_agg.len())
                         } else {
-                            format!("{} ({} zones)", short_gpu, self.gpu_agg.len())
+                            format!("{} ({}z)", short_gpu, self.gpu_agg.len())
+                        };
+                        match (s.gpu_clock_mhz, s.gpu_vram_mb) {
+                            (Some(c), Some(v)) => format!("{}  |  {} MHz  |  VRAM {:>4.0} MB", base, c, v),
+                            (Some(c), None) => format!("{}  |  {} MHz", base, c),
+                            (None, Some(v)) => format!("{}  |  VRAM {:>4.0} MB", base, v),
+                            (None, None) => base,
                         }
                     })
                     .unwrap_or_else(|| "Detecting GPU...".into()),
@@ -2107,12 +2116,13 @@ impl HyperForgeApp {
                         let m = &s.memory;
                         let pct = if m.total_mb > 0.0 { m.used_mb / m.total_mb } else { 0.0 };
                         egui::Grid::new("mem_grid").striped(true).num_columns(2).spacing([16.0, 7.0]).show(ui, |ui| {
-                            let rows: [(&str, String, bool); 5] = [
+                            let rows: [(&str, String, bool); 6] = [
                                 ("RAM Used / Total", format!("{:>5.2} / {:.2} GB ({:>2.0}%)", m.used_mb / 1024.0, m.total_mb / 1024.0, pct * 100.0), true),
                                 ("Available / Free", format!("{:>5.2} GB (Free {:>4.0} MB)", m.available_mb / 1024.0, m.free_mb), false),
                                 ("Page Cache / Buffers", format!("{:>5.2} GB (Buf {:>4.0} MB)", m.cached_mb / 1024.0, m.buffers_mb), false),
                                 ("ZRAM Swap Used / Total", format!("{:>5.2} / {:.2} GB", m.swap_used_mb / 1024.0, m.swap_total_mb / 1024.0), false),
                                 ("Game Total PSS (All Procs)", s.app_ram_mb.map(|v| format!("{:>6.1} MB", v)).unwrap_or_else(|| "  --.- MB".into()), true),
+                                ("GPU Memory (VRAM)", s.gpu_vram_mb.map(|v| format!("{:>6.1} MB", v)).unwrap_or_else(|| "  --.- MB".into()), true),
                             ];
                             for (lbl, val, bold) in rows {
                                 Self::fixed_cell(ui, 178.0, RichText::new(lbl).color(p.text_secondary).size(12.0), egui::Align::Min);

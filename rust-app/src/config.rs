@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub const APP_NAME: &str = "HyperForge";
-pub const APP_VERSION: &str = "2.0.0";
+pub const APP_VERSION: &str = "2.0.1";
 pub const APP_AUTHOR: &str = "Timothy Kenneth";
 pub const GITHUB_REPO: &str = "tkpch04/hyperforge";
 pub const GITHUB_URL: &str = "https://github.com/tkpch04/hyperforge";
