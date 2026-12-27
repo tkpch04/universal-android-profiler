@@ -2757,6 +2757,7 @@ impl HyperForgeApp {
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
+                        ui.style_mut().interaction.selectable_labels = true;
                         ui.label(RichText::new(&self.quick_shell_out).monospace().color(p.text_primary).size(11.0));
                     });
             }
@@ -2908,6 +2909,7 @@ impl HyperForgeApp {
             .corner_radius(CornerRadius::same(6))
             .inner_margin(egui::Margin::same(12))
             .show(ui, |ui| {
+                ui.style_mut().interaction.selectable_labels = true;
                 ui.set_min_size(ui.available_size());
                 egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
                     for line in &self.logs {
