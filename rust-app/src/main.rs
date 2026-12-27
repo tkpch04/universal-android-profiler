@@ -419,11 +419,31 @@ impl HyperForgeApp {
                     self.update_checking = false;
                     match res {
                         Ok(tag) => {
-                            let clean = tag.trim_start_matches('v');
-                            if clean == APP_VERSION {
+                            let parse_sv = |s: &str| -> (u32, u32, u32) {
+                                let mut it = s.trim().trim_start_matches(['v', 'V']).split('.');
+                                let maj = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                                let min = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                                let pat = it
+                                    .next()
+                                    .and_then(|x| x.split('-').next())
+                                    .and_then(|x| x.parse().ok())
+                                    .unwrap_or(0);
+                                (maj, min, pat)
+                            };
+                            let remote = parse_sv(&tag);
+                            let local = parse_sv(APP_VERSION);
+                            if remote > local {
+                                self.update_status = Some((
+                                    false,
+                                    format!("New release available: {} (current v{}).", tag, APP_VERSION),
+                                ));
+                            } else if remote == local {
                                 self.update_status = Some((true, format!("You are up to date (v{}).", APP_VERSION)));
                             } else {
-                                self.update_status = Some((false, format!("New release available: {} (current v{}).", tag, APP_VERSION)));
+                                self.update_status = Some((
+                                    true,
+                                    format!("You are on a newer build (v{}, latest release: {}).", APP_VERSION, tag),
+                                ));
                             }
                         }
                         Err(e) => {
@@ -2964,7 +2984,7 @@ impl HyperForgeApp {
                     ("Author", APP_AUTHOR),
                     ("Engine", "Native Rust + egui (OpenGL, zero WebView)"),
                     ("Devices", "Xiaomi, Redmi & POCO (Snapdragon & MediaTek)"),
-                    ("Protected", "Joyose, FindDevice, XMSF, PackageInstaller"),
+                    ("Protected", "Joyose, PowerKeeper, FindDevice, XMSF, PackageInstaller"),
                     ("License", "MIT Open-Source"),
                 ] {
                     ui.label(RichText::new(k).color(p.text_muted).size(12.0));
