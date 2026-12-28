@@ -711,10 +711,89 @@ impl UapApp {
         });
     }
 
+    fn open_folder(path: &std::path::Path) {
+        let _ = std::fs::create_dir_all(path);
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+        }
+    }
+
+    fn export_session_auto(&mut self) {
+        if self.perf_samples.is_empty() {
+            return;
+        }
+        let dir = self.cfg.reports_dir();
+        let safe_model = if self.device_info.codename.trim().is_empty() || self.device_info.codename == "-" {
+            "android".to_string()
+        } else {
+            self.device_info.codename.replace(' ', "_")
+        };
+        let fname = format!("uap_{}_{}.html", safe_model, chrono::Local::now().format("%Y%m%d_%H%M%S"));
+        let html_path = dir.join(&fname);
+        let csv_path = html_path.with_extension("csv");
+        match (
+            export_html_report(&self.perf_samples, &self.perf_summary, &self.device_info, &html_path),
+            export_csv(&self.perf_samples, &csv_path),
+        ) {
+            (Ok(_), Ok(_)) => {
+                self.push_log(format!("[Telemetry] Auto-saved HTML & CSV: {}", html_path.display()));
+                self.status_text = format!("Saved report: {} (+ CSV)", fname);
+            }
+            (Err(e), _) | (_, Err(e)) => {
+                self.push_log(format!("[ERROR] Export failed: {}", e));
+                self.status_text = format!("Export failed: {}", e);
+            }
+        }
+    }
+
+    fn capture_screenshot_auto(&mut self) {
+        if self.adb.serial.is_none() {
+            return;
+        }
+        let dir = self.cfg.screenshots_dir();
+        let fname = format!("uap_screen_{}.png", chrono::Local::now().format("%Y%m%d_%H%M%S"));
+        let path = dir.join(&fname);
+        let adb = self.adb.clone();
+        let tx = self.tx.clone();
+        self.status_text = "Capturing screenshot...".into();
+        std::thread::spawn(move || match adb.capture_screenshot(&path) {
+            Ok(out) => {
+                let _ = tx.send(BgMsg::Log(format!("[OK] Screenshot saved: {}", out)));
+                let _ = tx.send(BgMsg::Status(format!("Screenshot saved: {}", fname)));
+            }
+            Err(e) => {
+                let _ = tx.send(BgMsg::Log(format!("[FAIL] Screenshot: {}", e)));
+                let _ = tx.send(BgMsg::Status(format!("Screenshot failed: {}", e)));
+            }
+        });
+    }
+
+    fn draw_modal_scrim(&self, ctx: &egui::Context, id: &str) {
+        let screen = ctx.screen_rect();
+        let scrim = if self.cfg.dark_mode {
+            Color32::from_rgba_unmultiplied(6, 7, 10, 215)
+        } else {
+            Color32::from_rgba_unmultiplied(15, 17, 22, 165)
+        };
+        egui::Area::new(egui::Id::new(id))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .interactable(true)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter().rect_filled(rect, 0.0, scrim);
+            });
+    }
+
     fn stop_perf_monitor(&mut self) {
         if self.perf_running.swap(false, Ordering::Relaxed) {
             self.push_log(format!("[Telemetry] Monitor stopped ({} samples).", self.perf_samples.len()));
-            self.status_text = "Live monitor stopped.".into();
+            if self.cfg.auto_save_on_stop && !self.perf_samples.is_empty() {
+                self.export_session_auto();
+            } else {
+                self.status_text = "Live monitor stopped.".into();
+            }
         }
     }
 
@@ -862,39 +941,23 @@ impl UapApp {
                 ui.label(RichText::new("● LIVE").color(SUCCESS).strong().size(11.0));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Neutral secondary utility buttons (eliminates traffic-light clutter)
-                if ui.add_enabled(!self.perf_samples.is_empty(), Self::subtle_button(p, "Export HTML+CSV")).clicked() {
-                    let safe_model = self.device_info.codename.replace(' ', "_");
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name(format!("uap_{}_{}.html", safe_model, chrono::Local::now().format("%Y%m%d_%H%M%S")))
-                        .add_filter("HTML Report", &["html"])
-                        .save_file()
-                    {
-                        let csv_p = path.with_extension("csv");
-                        let _ = export_html_report(&self.perf_samples, &self.perf_summary, &self.device_info, &path);
-                        let _ = export_csv(&self.perf_samples, &csv_p);
-                        self.push_log(format!("[Telemetry] Exported interactive HTML & CSV: {}", path.display()));
-                        self.status_text = "Interactive HTML & CSV report exported.".into();
-                    }
+                // Neutral secondary utility buttons - 1-click auto-save straight to Output Folder
+                if ui.add(Self::subtle_button(p, "Folder")).on_hover_text("Open UAP output folder").clicked() {
+                    Self::open_folder(&self.cfg.output_root());
                 }
-                if ui.add_enabled(self.adb.serial.is_some(), Self::subtle_button(p, "Screenshot")).clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name(format!("uap_screen_{}.png", chrono::Local::now().format("%Y%m%d_%H%M%S")))
-                        .add_filter("PNG", &["png"])
-                        .save_file()
-                    {
-                        let adb = self.adb.clone();
-                        let tx = self.tx.clone();
-                        std::thread::spawn(move || match adb.capture_screenshot(&path) {
-                            Ok(out) => {
-                                let _ = tx.send(BgMsg::Log(format!("[OK] Screenshot saved: {}", out)));
-                                let _ = tx.send(BgMsg::Status("Screenshot saved.".into()));
-                            }
-                            Err(e) => {
-                                let _ = tx.send(BgMsg::Log(format!("[FAIL] Screenshot: {}", e)));
-                            }
-                        });
-                    }
+                if ui
+                    .add_enabled(!self.perf_samples.is_empty(), Self::subtle_button(p, "Export HTML+CSV"))
+                    .on_hover_text("Save HTML & CSV instantly to UAP reports folder")
+                    .clicked()
+                {
+                    self.export_session_auto();
+                }
+                if ui
+                    .add_enabled(self.adb.serial.is_some(), Self::subtle_button(p, "Screenshot"))
+                    .on_hover_text("Capture PNG instantly to UAP screenshots folder")
+                    .clicked()
+                {
+                    self.capture_screenshot_auto();
                 }
                 if ui.add(Self::subtle_button(p, "Reset")).clicked() {
                     self.reset_perf_session();
@@ -1263,19 +1326,18 @@ impl UapApp {
 
             ui.horizontal(|ui| {
                 if ui.add(Self::subtle_button(p, "Export Diagnostic Snapshot (.json)")).clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name(format!("uap_snapshot_{}.json", chrono::Local::now().format("%Y%m%d_%H%M%S")))
-                        .add_filter("JSON", &["json"])
-                        .save_file()
-                    {
-                        match export_snapshot(&self.device_info, &self.package_states, &path) {
-                            Ok(_) => {
-                                self.push_log(format!("[OK] Saved snapshot: {}", path.display()));
-                                self.status_text = "Diagnostic snapshot saved.".into();
-                            }
-                            Err(e) => self.push_log(format!("[ERROR] Export failed: {}", e)),
+                    let fname = format!("uap_snapshot_{}.json", chrono::Local::now().format("%Y%m%d_%H%M%S"));
+                    let path = self.cfg.snapshots_dir().join(&fname);
+                    match export_snapshot(&self.device_info, &self.package_states, &path) {
+                        Ok(_) => {
+                            self.push_log(format!("[OK] Saved snapshot: {}", path.display()));
+                            self.status_text = format!("Snapshot saved: {}", fname);
                         }
+                        Err(e) => self.push_log(format!("[ERROR] Export failed: {}", e)),
                     }
+                }
+                if ui.add(Self::subtle_button(p, "Open Output Folder")).clicked() {
+                    Self::open_folder(&self.cfg.output_root());
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add_enabled(!self.busy && self.adb.serial.is_some(), Self::danger_outline_button("Revert All to Stock")).clicked() {
@@ -2778,18 +2840,14 @@ impl UapApp {
                     })
                     .map(|b| b.package.to_string())
                     .collect();
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("uap_debloat_profile.json")
-                    .add_filter("JSON", &["json"])
-                    .save_file()
-                {
-                    match export_debloat_profile(&self.device_info.model, &pkgs, &path) {
-                        Ok(_) => {
-                            self.push_log(format!("[OK] Backed up {} packages to {}", pkgs.len(), path.display()));
-                            self.status_text = format!("Backed up {} packages.", pkgs.len());
-                        }
-                        Err(e) => self.push_log(format!("[ERROR] Backup failed: {}", e)),
+                let fname = format!("uap_debloat_{}.json", chrono::Local::now().format("%Y%m%d_%H%M%S"));
+                let path = self.cfg.snapshots_dir().join(&fname);
+                match export_debloat_profile(&self.device_info.model, &pkgs, &path) {
+                    Ok(_) => {
+                        self.push_log(format!("[OK] Backed up {} packages to {}", pkgs.len(), path.display()));
+                        self.status_text = format!("Backed up {} packages ({})", pkgs.len(), fname);
                     }
+                    Err(e) => self.push_log(format!("[ERROR] Backup failed: {}", e)),
                 }
             }
             if ui.add(Self::subtle_button(p, "Import List")).clicked() {
@@ -3094,6 +3152,50 @@ impl UapApp {
             if ui.checkbox(&mut self.cfg.auto_refresh_on_start, RichText::new("Auto-detect ADB device on startup").color(p.text_primary).size(12.5)).changed() {
                 let _ = self.cfg.save();
             }
+            ui.add_space(6.0);
+            if ui.checkbox(&mut self.cfg.auto_save_on_stop, RichText::new("Auto-save HTML + CSV report automatically when stopping monitor").color(p.text_primary).size(12.5)).changed() {
+                let _ = self.cfg.save();
+            }
+
+            ui.add_space(16.0);
+            Self::hairline(p, ui);
+            ui.add_space(12.0);
+
+            Self::section_label(p, ui, "STORAGE & OUTPUT FOLDER");
+            ui.label(
+                RichText::new("Screenshots, HTML+CSV reports, and snapshots save automatically into this folder (no Save dialog popups).")
+                    .color(p.text_muted)
+                    .size(11.0),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(egui::TextEdit::singleline(&mut self.cfg.export_dir).desired_width(360.0).hint_text("Documents\\UAP"))
+                    .lost_focus()
+                {
+                    let _ = self.cfg.save();
+                }
+                if ui.add(Self::subtle_button(p, "Browse Folder...")).clicked() {
+                    if let Some(dir) = rfd::FileDialog::new()
+                        .set_directory(self.cfg.output_root())
+                        .pick_folder()
+                    {
+                        self.cfg.export_dir = dir.display().to_string();
+                        let _ = self.cfg.save();
+                        self.status_text = format!("Output folder set to {}", self.cfg.export_dir);
+                    }
+                }
+                if ui.add(Self::subtle_button(p, "Open Folder")).clicked() {
+                    Self::open_folder(&self.cfg.output_root());
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Subfolders created automatically: reports\\  ·  screenshots\\  ·  snapshots\\")
+                    .monospace()
+                    .color(p.text_muted)
+                    .size(10.5),
+            );
 
             ui.add_space(16.0);
             Self::hairline(p, ui);
@@ -3267,11 +3369,21 @@ impl UapApp {
             return;
         }
         let p = self.pal();
+        // Dim & lock background window so focus stays strictly on setup guide and output folder selection
+        self.draw_modal_scrim(ctx, "welcome_backdrop_scrim");
         egui::Window::new(format!("Welcome to {} ({}) v{}", APP_NAME, APP_SHORT, APP_VERSION))
+            .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(false)
-            .max_width(540.0)
+            .max_width(570.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .fill(p.bg_card)
+                    .stroke(Stroke::new(1.5_f32, p.border_strong))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(18)),
+            )
             .show(ctx, |ui| {
                 ui.label(
                     RichText::new("Zero-Root Android Hardware Profiler, Per-Frame Telemetry & HyperOS Optimizer")
@@ -3282,26 +3394,59 @@ impl UapApp {
                 Self::hairline(p, ui);
                 ui.add_space(10.0);
 
-                ui.label(RichText::new("QUICK SETUP (REQUIRED BEFORE FIRST USE)").color(self.accent()).strong().size(10.5));
-                ui.add_space(6.0);
+                ui.label(RichText::new("1. CHOOSE OUTPUT FOLDER (AUTO-SAVE REPORTS & SCREENSHOTS)").color(self.accent()).strong().size(10.5));
+                ui.add_space(5.0);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.cfg.export_dir)
+                            .desired_width(390.0)
+                            .hint_text("Documents\\UAP"),
+                    );
+                    if ui.add(Self::subtle_button(p, "Browse...")).clicked() {
+                        if let Some(dir) = rfd::FileDialog::new()
+                            .set_directory(self.cfg.output_root())
+                            .pick_folder()
+                        {
+                            self.cfg.export_dir = dir.display().to_string();
+                            let _ = self.cfg.save();
+                        }
+                    }
+                });
+                ui.label(
+                    RichText::new("All screenshots, HTML+CSV benchmark reports, and snapshots save here in 1 click (reports\\, screenshots\\, snapshots\\).")
+                        .color(p.text_muted)
+                        .size(10.5),
+                );
+                ui.add_space(4.0);
+                ui.checkbox(
+                    &mut self.cfg.auto_save_on_stop,
+                    RichText::new("Auto-save HTML + CSV report when clicking Stop Monitor").color(p.text_secondary).size(11.5),
+                );
+
+                ui.add_space(8.0);
+                Self::hairline(p, ui);
+                ui.add_space(8.0);
+
+                ui.label(RichText::new("2. QUICK SETUP (REQUIRED BEFORE FIRST USE)").color(self.accent()).strong().size(10.5));
+                ui.add_space(5.0);
                 for (step, desc) in [
-                    ("1. Enable Developer Options", "Settings > About phone > tap 'Build number' (or 'OS version' on HyperOS) 7 times."),
-                    ("2. Enable USB Debugging", "Developer options > enable 'USB debugging' (on HyperOS, also enable 'USB debugging (Security settings)')."),
-                    ("3. Connect & Authorize", "Plug in via USB and tap 'Allow' on your phone. For unplugged battery wattage monitoring, use Toolbox > Auto-Connect Wi-Fi (1-Click)."),
+                    ("Enable Developer Options", "Settings > About phone > tap 'Build number' (or 'OS version' on HyperOS) 7 times."),
+                    ("Enable USB Debugging", "Developer options > enable 'USB debugging' (on HyperOS, also enable 'USB debugging (Security settings)')."),
+                    ("Connect & Authorize", "Plug in via USB and tap 'Allow' on your phone. For unplugged battery wattage monitoring, use Toolbox > Auto-Connect Wi-Fi (1-Click)."),
                 ] {
                     ui.label(RichText::new(step).color(p.text_primary).strong().size(12.0));
-                    ui.label(RichText::new(desc).color(p.text_secondary).size(11.5));
-                    ui.add_space(5.0);
+                    ui.label(RichText::new(desc).color(p.text_secondary).size(11.0));
+                    ui.add_space(4.0);
                 }
 
                 ui.add_space(6.0);
                 Self::hairline(p, ui);
                 ui.add_space(8.0);
 
-                ui.label(RichText::new("SAFETY, SENSITIVE APPS & TERMS OF USE").color(WARNING).strong().size(10.5));
+                ui.label(RichText::new("3. SAFETY, SENSITIVE APPS & TERMS OF USE").color(WARNING).strong().size(10.5));
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("• Non-root ADB only - your bootloader stays locked and system partitions remain untouched.\n• Core bootloop-risk packages (Joyose, FindDevice, XMSF, PackageInstaller) are hard-protected.\n• Tweaks marked EXPERIMENTAL alter system power/thermal behavior; use with a cooler and at your own discretion.\n• Banking, e-wallet, government, and anti-cheat apps may block access while Developer Options, USB Debugging, or Wireless ADB are ON. When finished, click 'Exit Dev Mode (Safe)' (and reboot once if you used Wireless ADB) to restore normal non-developer status.\n• All tweaks can be undone via 'Revert All to Stock' or 'Restore Selected'.")
+                    RichText::new("• Non-root ADB only - your bootloader stays locked and system partitions remain untouched.\n• Core bootloop-risk packages (Joyose, PowerKeeper, FindDevice, XMSF, PackageInstaller) are hard-protected.\n• Tweaks marked EXPERIMENTAL alter system power/thermal behavior; use with a cooler and at your own discretion.\n• Banking, e-wallet, government, and anti-cheat apps may block access while Developer Options, USB Debugging, or Wireless ADB are ON. When finished, click 'Exit Dev Mode (Safe)' (and reboot once if you used Wireless ADB) to restore normal non-developer status.\n• All tweaks can be undone via 'Revert All to Stock' or 'Restore Selected'.")
                         .color(p.text_secondary)
                         .size(11.0),
                 );
@@ -3314,6 +3459,7 @@ impl UapApp {
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add(self.accent_button("I Understand - Get Started")).clicked() {
+                            let _ = self.cfg.output_root();
                             self.welcome_open = false;
                             self.cfg.show_welcome = !self.welcome_dont_show;
                             let _ = self.cfg.save();
@@ -3479,10 +3625,12 @@ impl eframe::App for UapApp {
         // Welcome & Setup Modal
         self.ui_welcome_modal(ctx);
 
-        // Confirmation Modal
+        // Confirmation Modal (with dimmed focus scrim)
         if let Some((title, body, _)) = self.confirm_modal.as_ref().map(|(t, b, _)| (t.clone(), b.clone(), ())) {
             let mut decision: Option<bool> = None;
+            self.draw_modal_scrim(ctx, "confirm_backdrop_scrim");
             egui::Window::new(title)
+                .order(egui::Order::Foreground)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 pub const APP_NAME: &str = "Universal Android Profiler";
 pub const APP_SHORT: &str = "UAP";
-pub const APP_VERSION: &str = "2.1.0";
+pub const APP_VERSION: &str = "2.1.1";
 pub const APP_AUTHOR: &str = "Timothy Kenneth";
 pub const GITHUB_REPO: &str = "tkpch04/universal-android-profiler";
 pub const GITHUB_URL: &str = "https://github.com/tkpch04/universal-android-profiler";
@@ -58,18 +58,27 @@ pub struct AppConfig {
     pub poll_interval_ms: u64,
     pub chart_window_sec: usize,
     pub auto_refresh_on_start: bool,
+    pub auto_save_on_stop: bool,
     pub custom_adb_path: String,
     pub export_dir: String,
     pub target_refresh_hz: u32,
     pub show_welcome: bool,
 }
 
+pub fn default_output_dir() -> PathBuf {
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let docs = PathBuf::from(profile).join("Documents").join("UAP");
+        return docs;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("UAP_Data")))
+        .unwrap_or_else(|| PathBuf::from("UAP_Data"))
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
-        let default_export = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("exports")))
-            .unwrap_or_else(|| PathBuf::from("exports"));
+        let default_export = default_output_dir();
         Self {
             dark_mode: true,
             ui_scale: 1.05,
@@ -77,6 +86,7 @@ impl Default for AppConfig {
             poll_interval_ms: 500,
             chart_window_sec: 180,
             auto_refresh_on_start: true,
+            auto_save_on_stop: false,
             custom_adb_path: String::new(),
             export_dir: default_export.display().to_string(),
             target_refresh_hz: 0, // 0 = auto-detect panel max Hz
@@ -86,6 +96,34 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    pub fn output_root(&self) -> PathBuf {
+        let raw = self.export_dir.trim();
+        let root = if raw.is_empty() {
+            default_output_dir()
+        } else {
+            PathBuf::from(raw)
+        };
+        let _ = std::fs::create_dir_all(&root);
+        root
+    }
+
+    pub fn reports_dir(&self) -> PathBuf {
+        let d = self.output_root().join("reports");
+        let _ = std::fs::create_dir_all(&d);
+        d
+    }
+
+    pub fn screenshots_dir(&self) -> PathBuf {
+        let d = self.output_root().join("screenshots");
+        let _ = std::fs::create_dir_all(&d);
+        d
+    }
+
+    pub fn snapshots_dir(&self) -> PathBuf {
+        let d = self.output_root().join("snapshots");
+        let _ = std::fs::create_dir_all(&d);
+        d
+    }
     pub fn config_path() -> PathBuf {
         if let Ok(appdata) = std::env::var("APPDATA") {
             let dir = PathBuf::from(&appdata).join("UAP");
