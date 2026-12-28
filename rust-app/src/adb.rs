@@ -558,8 +558,74 @@ pub fn parse_github_release_json(body: &str, repo: &str) -> Result<ReleaseInfo, 
     })
 }
 
+pub fn parse_release_tag_from_url(effective_url: &str, repo: &str) -> Option<String> {
+    let prefix = format!("https://github.com/{}/releases/tag/", repo);
+    let rest = effective_url.trim().strip_prefix(&prefix)?;
+    let tag = rest.split(['?', '#', '/']).next()?.trim();
+    (!tag.is_empty()).then(|| tag.to_string())
+}
+
+pub fn parse_windows_zip_from_expanded_assets(html: &str, repo: &str) -> Option<String> {
+    let needle = format!("/{}/releases/download/", repo);
+    for part in html.split(&needle).skip(1) {
+        let path = part.split(['"', '\'', '<', '>', ' ']).next()?;
+        let low = path.to_lowercase();
+        if low.ends_with(".zip") && low.contains("windows") {
+            return Some(format!("https://github.com{}{}", needle, path));
+        }
+    }
+    None
+}
+
+fn check_github_release_via_redirect(repo: &str) -> Result<ReleaseInfo, String> {
+    let latest_url = format!("https://github.com/{}/releases/latest", repo);
+    let mut cmd = Command::new("curl.exe");
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.args([
+        "-sSLI",
+        "-m",
+        "10",
+        "-H",
+        "User-Agent: Universal-Android-Profiler",
+        "-o",
+        if cfg!(windows) { "NUL" } else { "/dev/null" },
+        "-w",
+        "%{url_effective}",
+        &latest_url,
+    ]);
+    let out = cmd.output().map_err(|e| format!("Network check failed: {}", e))?;
+    let eff = String::from_utf8_lossy(&out.stdout);
+    let tag = parse_release_tag_from_url(&eff, repo)
+        .ok_or_else(|| "No published GitHub release found yet (or offline).".to_string())?;
+    let html_url = format!("https://github.com/{}/releases/tag/{}", repo, tag);
+
+    let assets_url = format!("https://github.com/{}/releases/expanded_assets/{}", repo, tag);
+    let mut acmd = Command::new("curl.exe");
+    #[cfg(windows)]
+    acmd.creation_flags(CREATE_NO_WINDOW);
+    acmd.args([
+        "-sSL",
+        "-m",
+        "10",
+        "-H",
+        "User-Agent: Universal-Android-Profiler",
+        &assets_url,
+    ]);
+    let zip_url = acmd
+        .output()
+        .ok()
+        .and_then(|o| parse_windows_zip_from_expanded_assets(&String::from_utf8_lossy(&o.stdout), repo));
+
+    Ok(ReleaseInfo { tag, zip_url, html_url })
+}
+
 pub fn check_github_latest_release(repo: &str) -> Result<ReleaseInfo, String> {
-    // Zero-dependency HTTPS check via Windows built-in curl.exe
+    // Prefer redirect + expanded_assets (immune to GitHub's 60 req/hr unauthenticated API limit on shared CGNAT IPs)
+    if let Ok(info) = check_github_release_via_redirect(repo) {
+        return Ok(info);
+    }
+
     let url = format!("https://api.github.com/repos/{}/releases/latest", repo);
     let mut cmd = Command::new("curl.exe");
     #[cfg(windows)]
@@ -797,5 +863,17 @@ mod tests {
         }"#;
         let info2 = parse_github_release_json(evil, "tkpch04/universal-android-profiler").unwrap();
         assert_eq!(info2.zip_url, None);
+
+        // Rate-limit-free redirect + expanded_assets parser
+        let repo = "tkpch04/universal-android-profiler";
+        assert_eq!(
+            parse_release_tag_from_url("https://github.com/tkpch04/universal-android-profiler/releases/tag/v2.2.1", repo).as_deref(),
+            Some("v2.2.1")
+        );
+        let assets_html = r#"<a href="/tkpch04/universal-android-profiler/releases/download/v2.2.1/UAP-v2.2.1-windows-x64.zip">zip</a>"#;
+        assert_eq!(
+            parse_windows_zip_from_expanded_assets(assets_html, repo).as_deref(),
+            Some("https://github.com/tkpch04/universal-android-profiler/releases/download/v2.2.1/UAP-v2.2.1-windows-x64.zip")
+        );
     }
 }

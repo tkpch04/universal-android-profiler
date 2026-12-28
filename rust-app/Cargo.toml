@@ -1,6 +1,6 @@
 [package]
 name = "universal-android-profiler"
-version = "2.2.1"
+version = "2.2.2"
 edition = "2021"
 authors = ["Timothy Kenneth"]
 description = "Universal Android Profiler (UAP) - Zero-Root Hardware Telemetry, Per-Frame FPS Profiler & HyperOS Optimizer"
