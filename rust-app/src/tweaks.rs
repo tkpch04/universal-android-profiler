@@ -414,7 +414,7 @@ pub fn export_snapshot(
     dest: &Path,
 ) -> Result<(), String> {
     let snap = Snapshot {
-        tool: "Universal Android Profiler (UAP) v2.1.1",
+        tool: "Universal Android Profiler (UAP) v2.1.2",
         author: "Timothy Kenneth",
         captured_at: chrono::Local::now().to_rfc3339(),
         device: info,
