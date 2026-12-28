@@ -284,68 +284,38 @@ impl AdbClient {
             return info;
         }
 
-        let brand = self.get_prop("ro.product.brand");
-        if !brand.is_empty() {
-            info.brand = brand;
-        }
-        let codename = self.get_prop("ro.product.device");
-        if !codename.is_empty() {
-            info.codename = codename;
-        }
-        let market = self.get_prop("ro.product.marketname");
-        let model = self.get_prop("ro.product.model");
+        let first_prop = |keys: &[&str]| {
+            keys.iter()
+                .map(|k| self.get_prop(k))
+                .find(|v| !v.is_empty())
+                .unwrap_or_default()
+        };
+
+        let brand = first_prop(&["ro.product.brand"]);
+        if !brand.is_empty() { info.brand = brand; }
+        let codename = first_prop(&["ro.product.device"]);
+        if !codename.is_empty() { info.codename = codename; }
+        let (market, model) = (self.get_prop("ro.product.marketname"), self.get_prop("ro.product.model"));
         info.model = match (market.is_empty(), model.is_empty()) {
-            (false, false) if market.to_lowercase() != model.to_lowercase() => {
-                format!("{} ({})", market, model)
-            }
+            (false, false) if !market.eq_ignore_ascii_case(&model) => format!("{} ({})", market, model),
             (false, _) => market,
             (_, false) => model,
             _ => "Android Device".into(),
         };
 
-        let andr = self.get_prop("ro.build.version.release");
-        if !andr.is_empty() {
-            info.android_version = andr;
-        }
-        let hos = {
-            let a = self.get_prop("ro.mi.os.version.name");
-            if a.is_empty() {
-                self.get_prop("ro.miui.ui.version.name")
-            } else {
-                a
-            }
-        };
-        let brand_low = info.brand.to_lowercase();
-        info.is_hyperos = !hos.is_empty()
-            || matches!(brand_low.as_str(), "xiaomi" | "poco" | "redmi");
+        let andr = first_prop(&["ro.build.version.release"]);
+        if !andr.is_empty() { info.android_version = andr; }
+        let hos = first_prop(&["ro.mi.os.version.name", "ro.miui.ui.version.name"]);
+        info.is_hyperos = !hos.is_empty() || matches!(info.brand.to_lowercase().as_str(), "xiaomi" | "poco" | "redmi");
         let inc = self.get_prop("ro.build.version.incremental");
-        info.hyperos_version = if !hos.is_empty() {
-            if inc.is_empty() {
-                format!("HyperOS {}", hos)
-            } else {
-                format!("HyperOS {} ({})", hos, inc)
-            }
-        } else if !inc.is_empty() {
-            format!("Android {} ({})", info.android_version, inc)
-        } else {
-            format!("Android {}", info.android_version)
+        info.hyperos_version = match (!hos.is_empty(), !inc.is_empty()) {
+            (true, true) => format!("HyperOS {} ({})", hos, inc),
+            (true, false) => format!("HyperOS {}", hos),
+            (false, true) => format!("Android {} ({})", info.android_version, inc),
+            (false, false) => format!("Android {}", info.android_version),
         };
-        let soc = {
-            let a = self.get_prop("ro.soc.model");
-            if !a.is_empty() {
-                a
-            } else {
-                let b = self.get_prop("ro.board.platform");
-                if !b.is_empty() {
-                    b
-                } else {
-                    self.get_prop("ro.hardware")
-                }
-            }
-        };
-        if !soc.is_empty() {
-            info.soc = soc;
-        }
+        let soc = first_prop(&["ro.soc.model", "ro.board.platform", "ro.hardware"]);
+        if !soc.is_empty() { info.soc = soc; }
         info.max_refresh_hz = self.detect_max_refresh_hz();
 
         // Battery

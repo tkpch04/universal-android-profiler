@@ -11,14 +11,7 @@ adb/
 *.zip
 *.dll
 
-# Legacy Python prototype files (kept local, excluded from Rust release repo)
-core/
-ui/
-tests/
-build_exe.py
-pocooptimize.py
-PocoF7Optimizer.spec
-requirements.txt
+# Python cache
 __pycache__/
 *.pyc
 

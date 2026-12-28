@@ -1,0 +1,800 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>UAP Report - {{pkg}} ({{model}})</title>
+    <style>
+      :root {
+        --bg: #0d0f13;
+        --surf: #141821;
+        --surf2: #1a1f2b;
+        --line: #252b3b;
+        --txt: #f1f4f9;
+        --sub: #9aa3b5;
+        --muted: #6b7487;
+        --gold: #facc15;
+        --green: #22c55e;
+        --cyan: #0ea5e9;
+        --purple: #a855f7;
+        --pink: #ec4899;
+        --orange: #f97316;
+        --amber: #f59e0b;
+        --red: #ef4444;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 28px 20px 48px;
+        background: var(--bg);
+        color: var(--txt);
+        font-family:
+          "Segoe UI",
+          system-ui,
+          -apple-system,
+          sans-serif;
+        line-height: 1.45;
+      }
+      .wrap {
+        max-width: 1120px;
+        margin: 0 auto;
+      }
+      .mono {
+        font-family: Consolas, "JetBrains Mono", monospace;
+        font-variant-numeric: tabular-nums;
+      }
+      .top {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-end;
+        flex-wrap: wrap;
+        gap: 12px;
+        padding-bottom: 16px;
+        border-bottom: 1px solid var(--line);
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .brand h1 {
+        margin: 0;
+        font-size: 24px;
+        letter-spacing: -0.02em;
+      }
+      .pill {
+        font-size: 11px;
+        font-weight: 700;
+        padding: 3px 8px;
+        border-radius: 4px;
+        background: rgba(250, 204, 21, 0.14);
+        color: var(--gold);
+        text-transform: uppercase;
+      }
+      .src-tag {
+        font-size: 10px;
+        font-weight: 700;
+        padding: 2px 6px;
+        border-radius: 3px;
+        background: var(--surf2);
+        border: 1px solid var(--line);
+        color: var(--sub);
+        text-transform: uppercase;
+      }
+      .meta {
+        color: var(--sub);
+        font-size: 12.5px;
+        margin-top: 6px;
+      }
+      .meta b {
+        color: var(--txt);
+      }
+      .author {
+        font-size: 12px;
+        color: var(--muted);
+        text-align: right;
+      }
+      .author b {
+        color: var(--sub);
+      }
+      .kpi-strip {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+        gap: 0;
+        border-bottom: 1px solid var(--line);
+        margin: 18px 0 22px;
+      }
+      .kpi {
+        padding: 14px 16px 18px;
+        border-right: 1px solid var(--line);
+      }
+      .kpi:last-child {
+        border-right: none;
+      }
+      .kpi .lbl {
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+      .kpi .val {
+        font-size: 28px;
+        font-weight: 700;
+        margin: 4px 0 6px;
+        letter-spacing: -0.02em;
+      }
+      .kpi .sub {
+        font-size: 12px;
+        color: var(--sub);
+      }
+      .sec-title {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--muted);
+        margin: 24px 0 10px;
+      }
+      .dist-bar {
+        display: flex;
+        height: 14px;
+        border-radius: 4px;
+        overflow: hidden;
+        background: var(--surf2);
+        margin: 8px 0 10px;
+      }
+      .dist-legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        font-size: 12px;
+        color: var(--sub);
+      }
+      .dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        margin-right: 6px;
+      }
+      .inspector {
+        position: sticky;
+        top: 8px;
+        z-index: 10;
+        background: rgba(20, 24, 33, 0.94);
+        backdrop-filter: blur(8px);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 10px 14px;
+        margin: 16px 0;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 14px;
+        align-items: center;
+        font-size: 12px;
+      }
+      .inspector .tag {
+        color: var(--muted);
+        font-weight: 700;
+        text-transform: uppercase;
+        font-size: 10.5px;
+      }
+      .chart-block {
+        margin-bottom: 22px;
+      }
+      .chart-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 6px;
+      }
+      .chart-head h3 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .badges {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        font-size: 11.5px;
+      }
+      .badge {
+        padding: 2px 8px;
+        border-radius: 4px;
+        background: var(--surf2);
+        border: 1px solid var(--line);
+      }
+      canvas.chart {
+        width: 100%;
+        height: 220px;
+        display: block;
+        background: var(--surf);
+        border-radius: 6px;
+        cursor: crosshair;
+      }
+      .tables {
+        display: grid;
+        grid-template-columns: 1.25fr 1fr;
+        gap: 24px;
+        margin-top: 24px;
+        padding-top: 18px;
+        border-top: 1px solid var(--line);
+      }
+      @media (max-width: 820px) {
+        .tables {
+          grid-template-columns: 1fr;
+        }
+        .kpi {
+          border-right: none;
+          border-bottom: 1px solid var(--line);
+        }
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12.5px;
+      }
+      th {
+        text-align: left;
+        font-size: 10.5px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+        padding: 7px 8px;
+        border-bottom: 1px solid var(--line);
+      }
+      td {
+        padding: 7px 8px;
+        border-bottom: 1px solid rgba(37, 43, 59, 0.6);
+      }
+      .c-gold {
+        color: var(--gold);
+      }
+      .c-green {
+        color: var(--green);
+      }
+      .c-cyan {
+        color: var(--cyan);
+      }
+      .c-purple {
+        color: var(--purple);
+      }
+      .c-pink {
+        color: var(--pink);
+      }
+      .c-orange {
+        color: var(--orange);
+      }
+      .c-amber {
+        color: var(--amber);
+      }
+      .c-red {
+        color: var(--red);
+      }
+      .muted {
+        color: var(--muted);
+      }
+      footer {
+        margin-top: 34px;
+        padding-top: 16px;
+        border-top: 1px solid var(--line);
+        display: flex;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="top">
+        <div>
+          <div class="brand">
+            <h1>Universal Android Profiler Report</h1>
+            <span class="pill">UAP Telemetry</span>
+          </div>
+          <div class="meta">
+            Target: <b class="mono">{{pkg}}</b> &nbsp;·&nbsp; Device:
+            <b>{{model}}</b> ({{brand}} / {{codename}}) &nbsp;·&nbsp; SoC:
+            <b class="mono">{{soc}}</b> &nbsp;·&nbsp; OS:
+            <b>{{hos}}</b> (Android {{andr}})
+          </div>
+          <div class="meta">
+            Duration: <b class="mono">{{dur}}s</b> ({{cnt}} ticks ·
+            {{frame_stat_mode}} · Panel {{hz_label}}) &nbsp;·&nbsp; GPU:
+            <span class="mono">{{gpu_name}}</span> &nbsp;·&nbsp; Captured:
+            <span class="mono">{{now}}</span>
+          </div>
+        </div>
+        <div class="author">
+          Generated by <b>Universal Android Profiler (UAP) v{{ver}}</b><br />
+          Created by <b>Timothy Kenneth</b>
+        </div>
+      </div>
+
+      <div class="kpi-strip">
+        <div class="kpi">
+          <div class="lbl">Average FPS</div>
+          <div class="val c-gold mono">{{afps}}</div>
+          <div class="sub mono">
+            Peak {{maxfps}} · Min {{minfps}} · σ {{sd}}<br />1% Low {{low1}} ·
+            0.1% Low {{low01}}
+          </div>
+        </div>
+        <div class="kpi">
+          <div class="lbl">Frame Pacing (Per-Frame)</div>
+          <div class="val mono">{{aft}} ms</div>
+          <div class="sub mono">
+            P95 {{p95}}ms · P99 {{p99}}ms<br />Missed {{missed}} · Janks {{j}} ·
+            Big {{bj}}
+          </div>
+        </div>
+        <div class="kpi">
+          <div class="lbl">Battery Power</div>
+          <div class="val c-green mono">{{apwr}}</div>
+          <div class="sub mono">
+            Peak {{ppwr}} · Eff {{fpw}}<br />{{pwr_note}}
+          </div>
+        </div>
+        <div class="kpi">
+          <div class="lbl">SoC &amp; Chassis Thermals</div>
+          <div class="val c-purple mono">{{pcpu}}</div>
+          <div class="sub mono">
+            CPU Avg {{acpu_t}} ({{cpu_src}}) · GPU {{pgpu}}<br />Skin {{pskin}}
+            · Batt {{pbatt}}
+          </div>
+        </div>
+        <div class="kpi">
+          <div class="lbl">Memory &amp; Game PSS</div>
+          <div class="val c-cyan mono">{{aram__2}} GB</div>
+          <div class="sub mono">
+            Peak RAM {{pram_sys__2}} GB<br />Peak Game PSS: {{pgame_ram}}
+          </div>
+        </div>
+      </div>
+
+      <div class="sec-title">FPS Stability Distribution</div>
+      <div class="dist-bar">
+        <div
+          style="width:{{p120}}%;background:var(--green)"
+          title="110+ FPS: {{p120}}%"
+        ></div>
+        <div
+          style="width:{{p90}}%;background:var(--gold)"
+          title="80-109 FPS: {{p90}}%"
+        ></div>
+        <div
+          style="width:{{p60}}%;background:var(--amber)"
+          title="55-79 FPS: {{p60}}%"
+        ></div>
+        <div
+          style="width:{{plow}}%;background:var(--red)"
+          title="<55 FPS: {{plow}}%"
+        ></div>
+      </div>
+      <div class="dist-legend mono">
+        <span
+          ><i class="dot" style="background: var(--green)"></i>110-120+ FPS:
+          <b>{{p120}}%</b></span
+        >
+        <span
+          ><i class="dot" style="background: var(--gold)"></i>80-109 FPS:
+          <b>{{p90}}%</b></span
+        >
+        <span
+          ><i class="dot" style="background: var(--amber)"></i>55-79 FPS:
+          <b>{{p60}}%</b></span
+        >
+        <span
+          ><i class="dot" style="background: var(--red)"></i>&lt;55 FPS:
+          <b>{{plow}}%</b></span
+        >
+      </div>
+
+      <div class="inspector mono" id="insp">
+        <span class="tag">Hover any chart to inspect</span>
+        <span id="insp-val" class="muted"
+          >Synchronized crosshair across FPS, SoC Thermals &amp; Battery
+          Power</span
+        >
+      </div>
+
+      <div class="chart-block">
+        <div class="chart-head">
+          <h3>Frame Rate Timeline (FPS)</h3>
+          <div class="badges mono">
+            <span class="badge c-gold">Peak {{maxfps}}</span>
+            <span class="badge c-green">Avg {{afps}}</span>
+            <span class="badge c-amber">1% Low {{low1}}</span>
+            <span class="badge c-red">0.1% Low {{low01}}</span>
+          </div>
+        </div>
+        <canvas class="chart" id="c-fps"></canvas>
+      </div>
+
+      <div class="chart-block">
+        <div class="chart-head">
+          <h3>CPU Utilization (%) &amp; Live SoC Thermals (°C)</h3>
+          <div class="badges mono">
+            <span class="badge c-cyan"
+              >CPU Avg {{acpu}}% · Peak {{pkcpu}}%</span
+            >
+            <span class="badge c-purple"
+              >CPU °C Avg {{acpu_t}} · Peak {{pcpu}}</span
+            >
+            <span class="badge c-pink"
+              >GPU °C Avg {{agpu_t}} · Peak {{pgpu}}</span
+            >
+          </div>
+        </div>
+        <canvas class="chart" id="c-cpu"></canvas>
+      </div>
+
+      <div class="chart-block">
+        <div class="chart-head">
+          <h3>Battery Power (W) &amp; Skin / Battery Thermals (°C)</h3>
+          <div class="badges mono">
+            <span class="badge c-green"
+              >Power Avg {{apwr}} · Peak {{ppwr}}</span
+            >
+            <span class="badge c-orange"
+              >Skin Avg {{askin_t}} · Peak {{pskin}}</span
+            >
+            <span class="badge c-amber"
+              >Batt Avg {{abatt_t}} · Peak {{pbatt}}</span
+            >
+          </div>
+        </div>
+        <canvas class="chart" id="c-pwr"></canvas>
+      </div>
+
+      <div class="tables">
+        <div>
+          <div class="sec-title" style="margin-top: 0">
+            CPU Per-Core Summary (CPU0 - CPU7)
+            <span class="src-tag">{{cpu_src}}</span>
+          </div>
+          <table class="mono">
+            <thead>
+              <tr>
+                <th>Core</th>
+                <th>Avg Load</th>
+                <th>Max Clock</th>
+                <th>Peak Temp</th>
+              </tr>
+            </thead>
+            <tbody>
+              {{core_rows_html}}
+            </tbody>
+          </table>
+          <div class="sec-title">Sensor Provenance &amp; Confidence</div>
+          <table class="mono">
+            <thead>
+              <tr>
+                <th>Domain</th>
+                <th>Source</th>
+                <th>Detail</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Frame Pacing</td>
+                <td><span class="src-tag">SurfaceFlinger</span></td>
+                <td>{{frame_stat_mode}}</td>
+              </tr>
+              <tr>
+                <td>CPU Thermals</td>
+                <td><span class="src-tag">{{cpu_src}}</span></td>
+                <td>{{cpu_src_desc}}</td>
+              </tr>
+              <tr>
+                <td>GPU Thermals</td>
+                <td><span class="src-tag">{{gpu_src}}</span></td>
+                <td>{{gpu_src_desc}}</td>
+              </tr>
+              <tr>
+                <td>GPU Utilization</td>
+                <td><span class="src-tag">{{gpu_util_src}}</span></td>
+                <td>SELinux-safe optional probe</td>
+              </tr>
+              <tr>
+                <td>GPU VRAM</td>
+                <td><span class="src-tag">{{gpu_vram_src}}</span></td>
+                <td>Global renderer allocation</td>
+              </tr>
+              <tr>
+                <td>Battery Power</td>
+                <td><span class="src-tag">{{pwr_src}}</span></td>
+                <td>{{pwr_note}}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div>
+          <div class="sec-title" style="margin-top: 0">
+            GPU Thermal Zones (Peak) <span class="src-tag">{{gpu_src}}</span>
+          </div>
+          <table class="mono">
+            <thead>
+              <tr>
+                <th>Zone</th>
+                <th>Peak Temp</th>
+              </tr>
+            </thead>
+            <tbody>
+              {{gpu_rows_html}}
+            </tbody>
+          </table>
+          <div class="sec-title">Session Metric Breakdown</div>
+          <table class="mono">
+            <thead>
+              <tr>
+                <th>Metric</th>
+                <th>Average</th>
+                <th>Peak</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Frame Rate</td>
+                <td class="c-gold">{{afps}} FPS</td>
+                <td class="c-gold">{{maxfps}} FPS</td>
+              </tr>
+              <tr>
+                <td>CPU Load</td>
+                <td class="c-cyan">{{acpu}}%</td>
+                <td class="c-cyan">{{pkcpu}}%</td>
+              </tr>
+              <tr>
+                <td>CPU Temp</td>
+                <td class="c-purple">{{acpu_t}}</td>
+                <td class="c-purple">{{pcpu}}</td>
+              </tr>
+              <tr>
+                <td>GPU Temp</td>
+                <td class="c-pink">{{agpu_t}}</td>
+                <td class="c-pink">{{pgpu}}</td>
+              </tr>
+              <tr>
+                <td>Skin Temp</td>
+                <td class="c-orange">{{askin_t}}</td>
+                <td class="c-orange">{{pskin}}</td>
+              </tr>
+              <tr>
+                <td>Battery Temp</td>
+                <td class="c-amber">{{abatt_t}}</td>
+                <td class="c-amber">{{pbatt}}</td>
+              </tr>
+              <tr>
+                <td>Battery Power</td>
+                <td class="c-green">{{apwr}}</td>
+                <td class="c-green">{{ppwr}}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <footer>
+        <span
+          ><b>Universal Android Profiler (UAP) v{{ver}}</b> - Zero-Root Android
+          Telemetry &amp; Optimizer</span
+        >
+        <span
+          >Created by <b>Timothy Kenneth</b> · Offline Interactive Report</span
+        >
+      </footer>
+    </div>
+
+    <script>
+      const DATA = {{rows_json}};
+      const META = {
+        avgFps: {{afps}}, peakFps: {{maxfps}}, low1: {{low1}},
+        avgCpu: {{acpu}}, peakCpu: {{pkcpu}},
+        peakCt: {{peak_ct_js}}, avgCt: {{avg_ct_js}},
+        peakPw: {{peak_pw_js}}, avgPw: {{avg_pw_js}}
+      };
+      let hoverIdx = -1;
+
+      function drawChart(canvasId, cfg) {
+        const c = document.getElementById(canvasId);
+        if (!c || DATA.length === 0) return;
+        const dpr = window.devicePixelRatio || 1;
+        const W = c.clientWidth || 960;
+        const H = 220;
+        c.width = W * dpr;
+        c.height = H * dpr;
+        const ctx = c.getContext('2d');
+        ctx.scale(dpr, dpr);
+
+        const pl = 44, pr = 16, pt = 18, pb = 26;
+        const pw = W - pl - pr, ph = H - pt - pb;
+        const n = DATA.length;
+        const xAt = i => pl + (n <= 1 ? 0 : (i / (n - 1)) * pw);
+        const yAt = v => pt + ph * (1 - Math.max(0, Math.min(cfg.yMax, v)) / cfg.yMax);
+
+        // Clean subtle Y-axis ticks (no heavy grid box)
+        ctx.font = '10.5px Consolas, monospace';
+        ctx.fillStyle = '#6B7487';
+        ctx.textAlign = 'right';
+        for (const tv of cfg.yTicks) {
+          const y = yAt(tv);
+          ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+          ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(pl, y); ctx.lineTo(W - pr, y); ctx.stroke();
+          ctx.fillText(tv, pl - 8, y + 3.5);
+        }
+        // X-axis time labels
+        ctx.textAlign = 'center';
+        const step = Math.max(1, Math.floor(n / 7));
+        for (let i = 0; i < n; i += step) {
+          ctx.fillText(DATA[i].t.toFixed(0) + 's', xAt(i), H - 8);
+        }
+
+        // Series lines + optional gradient area fill
+        for (const s of cfg.series) {
+          const pts = [];
+          for (let i = 0; i < n; i++) {
+            const v = DATA[i][s.key];
+            if (v !== null && v !== undefined) pts.push([xAt(i), yAt(v), i, v]);
+          }
+          if (pts.length === 0) continue;
+          if (s.fill) {
+            const g = ctx.createLinearGradient(0, pt, 0, pt + ph);
+            g.addColorStop(0, s.fill);
+            g.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.moveTo(pts[0][0], pt + ph);
+            for (const p of pts) ctx.lineTo(p[0], p[1]);
+            ctx.lineTo(pts[pts.length - 1][0], pt + ph);
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.strokeStyle = s.color;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          pts.forEach((p, idx) => idx === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1]));
+          ctx.stroke();
+        }
+
+        // Jank dots on FPS chart
+        if (cfg.janks) {
+          ctx.fillStyle = '#EF4444';
+          for (let i = 0; i < n; i++) {
+            if (DATA[i].jk > 0 || DATA[i].bjk > 0) {
+              ctx.beginPath();
+              ctx.arc(xAt(i), yAt(DATA[i].fps), 3.6, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+        }
+
+        // Annotated reference lines (Peak / Avg / 1% Low)
+        for (const ref of cfg.refs) {
+          if (ref.val === null || ref.val === undefined || ref.val <= 0) continue;
+          const y = yAt(ref.val);
+          ctx.save();
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = ref.color;
+          ctx.lineWidth = 1.1;
+          ctx.beginPath(); ctx.moveTo(pl, y); ctx.lineTo(W - pr, y); ctx.stroke();
+          ctx.restore();
+          const lbl = ref.label;
+          ctx.font = 'bold 10px Consolas, monospace';
+          const tw = ctx.measureText(lbl).width + 10;
+          const bx = ref.align === 'left' ? pl + 6 : W - pr - tw - 4;
+          const by = Math.max(pt + 2, Math.min(pt + ph - 16, y - 8));
+          ctx.fillStyle = 'rgba(13,15,19,0.88)';
+          ctx.fillRect(bx, by, tw, 15);
+          ctx.strokeStyle = ref.color;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(bx, by, tw, 15);
+          ctx.fillStyle = ref.color;
+          ctx.textAlign = 'left';
+          ctx.fillText(lbl, bx + 5, by + 11);
+        }
+
+        // Synchronized hover crosshair
+        if (hoverIdx >= 0 && hoverIdx < n) {
+          const hx = xAt(hoverIdx);
+          ctx.save();
+          ctx.strokeStyle = 'rgba(241,244,249,0.45)';
+          ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(hx, pt); ctx.lineTo(hx, pt + ph); ctx.stroke();
+          for (const s of cfg.series) {
+            const v = DATA[hoverIdx][s.key];
+            if (v !== null && v !== undefined) {
+              ctx.fillStyle = s.color;
+              ctx.beginPath(); ctx.arc(hx, yAt(v), 4, 0, Math.PI * 2); ctx.fill();
+            }
+          }
+          ctx.restore();
+        }
+      }
+
+      const CHARTS = [
+        ['c-fps', {
+          yMax: 130, yTicks: [0, 30, 60, 90, 120], janks: true,
+          series: [{ key: 'fps', color: '#FFD400', fill: 'rgba(255,212,0,0.16)' }],
+          refs: [
+            { val: META.peakFps, color: '#22C55E', label: 'PEAK ' + META.peakFps, align: 'left' },
+            { val: META.avgFps, color: '#FFD400', label: 'AVG ' + META.avgFps, align: 'right' },
+            { val: META.low1, color: '#F59E0B', label: '1% LOW ' + META.low1, align: 'left' }
+          ]
+        }],
+        ['c-cpu', {
+          yMax: 105, yTicks: [0, 25, 50, 75, 100],
+          series: [
+            { key: 'cpu', color: '#0EA5E9', fill: 'rgba(14,165,233,0.14)' },
+            { key: 'ct', color: '#A855F7' },
+            { key: 'gt', color: '#EC4899' }
+          ],
+          refs: [
+            { val: META.peakCt, color: '#A855F7', label: 'PEAK CPU ' + META.peakCt + '°C', align: 'right' },
+            { val: META.avgCpu, color: '#0EA5E9', label: 'AVG LOAD ' + META.avgCpu + '%', align: 'left' }
+          ]
+        }],
+        ['c-pwr', {
+          yMax: 60, yTicks: [0, 15, 30, 45, 60],
+          series: [
+            { key: 'pw', color: '#22C55E', fill: 'rgba(34,197,94,0.14)' },
+            { key: 'sk', color: '#F97316' },
+            { key: 'bt', color: '#F59E0B' }
+          ],
+          refs: [
+            { val: META.peakPw, color: '#22C55E', label: 'PEAK ' + META.peakPw + 'W', align: 'left' },
+            { val: META.avgPw, color: '#4ADE80', label: 'AVG ' + META.avgPw + 'W', align: 'right' }
+          ]
+        }]
+      ];
+
+      function renderAll() { CHARTS.forEach(([id, cfg]) => drawChart(id, cfg)); }
+
+      function updateInspector(idx) {
+        const el = document.getElementById('insp-val');
+        if (idx < 0 || idx >= DATA.length) {
+          el.innerHTML = 'Synchronized crosshair across FPS, SoC Thermals &amp; Power';
+          el.className = 'muted';
+          return;
+        }
+        const d = DATA[idx];
+        el.className = '';
+        el.innerHTML =
+          `<b>${d.t.toFixed(1)}s</b> (${d.w}) &nbsp;·&nbsp; ` +
+          `<span class="c-gold">FPS <b>${d.fps}</b></span> (${d.ft}ms) &nbsp;·&nbsp; ` +
+          `<span class="c-cyan">CPU <b>${d.cpu}%</b></span> (${d.mhz}MHz) &nbsp;·&nbsp; ` +
+          `<span class="c-purple">CPU <b>${d.ct ?? '--'}°C</b></span> &nbsp;·&nbsp; ` +
+          `<span class="c-pink">GPU <b>${d.gt ?? '--'}°C</b></span> &nbsp;·&nbsp; ` +
+          `<span class="c-green"><b>${d.pw ?? '--'}W</b></span> &nbsp;·&nbsp; ` +
+          `<span class="c-orange">Skin <b>${d.sk ?? '--'}°C</b></span> &nbsp;·&nbsp; ` +
+          `<span class="c-amber">Batt <b>${d.bt ?? '--'}°C</b></span> &nbsp;·&nbsp; ` +
+          `RAM <b>${d.ram}GB</b>` + (d.pss ? ` (PSS ${d.pss}MB)` : '');
+      }
+
+      CHARTS.forEach(([id]) => {
+        const c = document.getElementById(id);
+        c.addEventListener('mousemove', e => {
+          if (DATA.length === 0) return;
+          const r = c.getBoundingClientRect();
+          const pl = 44, pr = 16, pw = r.width - pl - pr;
+          const ratio = Math.max(0, Math.min(1, (e.clientX - r.left - pl) / pw));
+          hoverIdx = Math.round(ratio * (DATA.length - 1));
+          updateInspector(hoverIdx);
+          renderAll();
+        });
+        c.addEventListener('mouseleave', () => { hoverIdx = -1; updateInspector(-1); renderAll(); });
+      });
+      window.addEventListener('resize', renderAll);
+      renderAll();
+    </script>
+  </body>
+</html>
