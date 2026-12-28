@@ -540,7 +540,55 @@ impl AdbClient {
     }
 }
 
-pub fn check_github_latest_release(repo: &str) -> Result<String, String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseInfo {
+    pub tag: String,
+    pub zip_url: Option<String>,
+    pub html_url: String,
+}
+
+pub fn parse_github_release_json(body: &str, repo: &str) -> Result<ReleaseInfo, String> {
+    let v: serde_json::Value = serde_json::from_str(body)
+        .map_err(|_| "No published GitHub release found yet (or offline).".to_string())?;
+    let Some(tag) = v.get("tag_name").and_then(|t| t.as_str()) else {
+        if let Some(msg) = v.get("message").and_then(|m| m.as_str()) {
+            return Err(format!("GitHub API: {}", msg));
+        }
+        return Err("Unable to parse release metadata.".into());
+    };
+    let html_url = v
+        .get("html_url")
+        .and_then(|u| u.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("https://github.com/{}/releases/tag/{}", repo, tag));
+
+    let expected_prefix = format!("https://github.com/{}/releases/download/", repo);
+    let zip_url = v
+        .get("assets")
+        .and_then(|a| a.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let name = item.get("name").and_then(|n| n.as_str())?;
+                    let url = item.get("browser_download_url").and_then(|u| u.as_str())?;
+                    let low = name.to_lowercase();
+                    if low.ends_with(".zip") && low.contains("windows") && url.starts_with(&expected_prefix) {
+                        Some(url.to_string())
+                    } else {
+                        None
+                    }
+                })
+                .next()
+        });
+
+    Ok(ReleaseInfo {
+        tag: tag.to_string(),
+        zip_url,
+        html_url,
+    })
+}
+
+pub fn check_github_latest_release(repo: &str) -> Result<ReleaseInfo, String> {
     // Zero-dependency HTTPS check via Windows built-in curl.exe
     let url = format!("https://api.github.com/repos/{}/releases/latest", repo);
     let mut cmd = Command::new("curl.exe");
@@ -549,7 +597,7 @@ pub fn check_github_latest_release(repo: &str) -> Result<String, String> {
     cmd.args([
         "-sS",
         "-m",
-        "8",
+        "10",
         "-H",
         "Accept: application/vnd.github+json",
         "-H",
@@ -558,15 +606,147 @@ pub fn check_github_latest_release(repo: &str) -> Result<String, String> {
     ]);
     let out = cmd.output().map_err(|e| format!("Network check failed: {}", e))?;
     let body = String::from_utf8_lossy(&out.stdout);
-    let v: serde_json::Value = serde_json::from_str(&body)
-        .map_err(|_| "No published GitHub release found yet (or offline).".to_string())?;
-    if let Some(tag) = v.get("tag_name").and_then(|t| t.as_str()) {
-        Ok(tag.to_string())
-    } else if let Some(msg) = v.get("message").and_then(|m| m.as_str()) {
-        Err(format!("GitHub API: {}", msg))
-    } else {
-        Err("Unable to parse release metadata.".into())
+    parse_github_release_json(&body, repo)
+}
+
+/// Downloads the official GitHub Release Windows ZIP, extracts it to `%TEMP%`,
+/// and returns the directory containing the verified `UAP.exe`.
+pub fn download_and_stage_update(repo: &str, tag: &str, zip_url: &str) -> Result<PathBuf, String> {
+    let expected_prefix = format!("https://github.com/{}/releases/download/", repo);
+    if !zip_url.starts_with(&expected_prefix) || !zip_url.to_lowercase().ends_with(".zip") {
+        return Err("Refused untrusted update download URL.".into());
     }
+
+    let safe_tag: String = tag
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+        .collect();
+    let stage_root = std::env::temp_dir().join(format!("uap_update_{}_{}", safe_tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&stage_root);
+    std::fs::create_dir_all(&stage_root).map_err(|e| format!("Failed to create temp folder: {}", e))?;
+
+    let zip_path = stage_root.join("release.zip");
+    let extract_dir = stage_root.join("extracted");
+    std::fs::create_dir_all(&extract_dir).map_err(|e| format!("Failed to create extract folder: {}", e))?;
+
+    let mut dl = Command::new("curl.exe");
+    #[cfg(windows)]
+    dl.creation_flags(CREATE_NO_WINDOW);
+    dl.args([
+        "-fSL",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "180",
+        "-H",
+        "User-Agent: Universal-Android-Profiler",
+        "-o",
+        &zip_path.to_string_lossy(),
+        zip_url,
+    ]);
+    let dl_out = dl.output().map_err(|e| format!("Download failed to start: {}", e))?;
+    if !dl_out.status.success() || !zip_path.is_file() {
+        let err = String::from_utf8_lossy(&dl_out.stderr).trim().to_string();
+        let _ = std::fs::remove_dir_all(&stage_root);
+        return Err(if err.is_empty() {
+            "Failed to download release ZIP from GitHub.".into()
+        } else {
+            format!("Download failed: {}", err)
+        });
+    }
+
+    let ps_script = format!(
+        "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+        zip_path.to_string_lossy().replace('\'', "''"),
+        extract_dir.to_string_lossy().replace('\'', "''"),
+    );
+    let mut ex = Command::new("powershell.exe");
+    #[cfg(windows)]
+    ex.creation_flags(CREATE_NO_WINDOW);
+    ex.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_script]);
+    let ex_out = ex.output().map_err(|e| format!("Extraction failed: {}", e))?;
+    if !ex_out.status.success() {
+        let err = String::from_utf8_lossy(&ex_out.stderr).trim().to_string();
+        let _ = std::fs::remove_dir_all(&stage_root);
+        return Err(format!("Failed to extract update ZIP: {}", err));
+    }
+
+    if extract_dir.join("UAP.exe").is_file() {
+        return Ok(extract_dir);
+    }
+    if let Ok(entries) = std::fs::read_dir(&extract_dir) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.is_dir() && p.join("UAP.exe").is_file() {
+                return Ok(p);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&stage_root);
+    Err("Downloaded archive does not contain UAP.exe.".into())
+}
+
+/// Spawns a detached Windows updater script that waits for this process to exit,
+/// replaces the running executable (and bundled `adb/` if present), cleans up temp files,
+/// and relaunches the updated `UAP.exe`.
+#[cfg(windows)]
+pub fn launch_self_update_helper(staged_dir: &Path) -> Result<(), String> {
+    let cur_exe = std::env::current_exe().map_err(|e| format!("Cannot locate current exe: {}", e))?;
+    let cur_dir = cur_exe
+        .parent()
+        .ok_or_else(|| "Cannot locate current exe directory.".to_string())?;
+    let new_exe = staged_dir.join("UAP.exe");
+    if !new_exe.is_file() {
+        return Err("Staged UAP.exe not found.".into());
+    }
+    let stage_root = staged_dir.parent().unwrap_or(staged_dir);
+    let pid = std::process::id();
+    let script_path = std::env::temp_dir().join(format!("uap_apply_update_{}.cmd", pid));
+
+    let cur_exe_s = cur_exe.to_string_lossy();
+    let cur_dir_s = cur_dir.to_string_lossy();
+    let new_exe_s = new_exe.to_string_lossy();
+    let staged_adb_s = staged_dir.join("adb").to_string_lossy().to_string();
+    let target_adb_s = cur_dir.join("adb").to_string_lossy().to_string();
+    let stage_root_s = stage_root.to_string_lossy();
+
+    let cmd_body = format!(
+        "@echo off\r\n\
+        setlocal\r\n\
+        set PID={pid}\r\n\
+        for /L %%i in (1,1,40) do (\r\n\
+          tasklist /FI \"PID eq %PID%\" 2>NUL | find \"%PID%\" >NUL\r\n\
+          if errorlevel 1 goto :apply\r\n\
+          ping -n 1 -w 250 127.0.0.1 >NUL\r\n\
+        )\r\n\
+        :apply\r\n\
+        copy /Y \"{new_exe_s}\" \"{cur_exe_s}\" >NUL\r\n\
+        if errorlevel 1 (\r\n\
+          ping -n 2 127.0.0.1 >NUL\r\n\
+          copy /Y \"{new_exe_s}\" \"{cur_exe_s}\" >NUL\r\n\
+        )\r\n\
+        if exist \"{staged_adb_s}\" (\r\n\
+          if not exist \"{target_adb_s}\" mkdir \"{target_adb_s}\"\r\n\
+          xcopy /E /I /Y \"{staged_adb_s}\\*\" \"{target_adb_s}\\\" >NUL 2>&1\r\n\
+        )\r\n\
+        start \"\" /D \"{cur_dir_s}\" \"{cur_exe_s}\"\r\n\
+        rmdir /S /Q \"{stage_root_s}\" >NUL 2>&1\r\n\
+        del \"%~f0\" >NUL 2>&1\r\n"
+    );
+
+    std::fs::write(&script_path, cmd_body).map_err(|e| format!("Failed to write updater script: {}", e))?;
+
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let mut cmd = Command::new("cmd.exe");
+    cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+    cmd.args(["/C", &script_path.to_string_lossy()]);
+    cmd.spawn().map_err(|e| format!("Failed to start updater helper: {}", e))?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn launch_self_update_helper(_staged_dir: &Path) -> Result<(), String> {
+    Err("Self-update helper is only supported on Windows.".into())
 }
 
 pub fn parse_devices_output(stdout: &str) -> Vec<DeviceEntry> {
@@ -619,5 +799,33 @@ mod tests {
         assert_eq!(devs[0].serial, "abc123");
         assert_eq!(devs[0].model, "25053PC47G");
         assert_eq!(devs[1].state, "unauthorized");
+    }
+
+    #[test]
+    fn parses_github_release_metadata_and_validates_asset_url() {
+        let json = r#"{
+            "tag_name": "v2.2.0",
+            "html_url": "https://github.com/tkpch04/universal-android-profiler/releases/tag/v2.2.0",
+            "assets": [
+                {
+                    "name": "UAP-v2.2.0-windows-x64.zip",
+                    "browser_download_url": "https://github.com/tkpch04/universal-android-profiler/releases/download/v2.2.0/UAP-v2.2.0-windows-x64.zip"
+                }
+            ]
+        }"#;
+        let info = parse_github_release_json(json, "tkpch04/universal-android-profiler").unwrap();
+        assert_eq!(info.tag, "v2.2.0");
+        assert_eq!(
+            info.zip_url.as_deref(),
+            Some("https://github.com/tkpch04/universal-android-profiler/releases/download/v2.2.0/UAP-v2.2.0-windows-x64.zip")
+        );
+
+        // Untrusted third-party download URL must be rejected
+        let evil = r#"{
+            "tag_name": "v9.9.9",
+            "assets": [{"name": "UAP-v9.9.9-windows-x64.zip", "browser_download_url": "https://evil.example/payload.zip"}]
+        }"#;
+        let info2 = parse_github_release_json(evil, "tkpch04/universal-android-profiler").unwrap();
+        assert_eq!(info2.zip_url, None);
     }
 }

@@ -7,7 +7,10 @@ mod telemetry;
 mod theme;
 mod tweaks;
 
-use adb::{check_github_latest_release, AdbClient, DeviceEntry, DeviceInfo};
+use adb::{
+    check_github_latest_release, download_and_stage_update, launch_self_update_helper, AdbClient,
+    DeviceEntry, DeviceInfo, ReleaseInfo,
+};
 use config::{AppConfig, APP_AUTHOR, APP_NAME, APP_SHORT, APP_VERSION, GITHUB_REPO, GITHUB_URL};
 use debloater::{
     disable_package, export_debloat_profile, import_debloat_profile, restore_package, scan_packages,
@@ -120,7 +123,8 @@ enum BgMsg {
     PerfTick(PerfSample),
     WifiIpDetected(String),
     ShellOutput(String),
-    UpdateCheckResult(Result<String, String>),
+    UpdateCheckResult(Result<ReleaseInfo, String>),
+    UpdateStageResult(Result<std::path::PathBuf, String>),
 }
 
 enum ConfirmAction {
@@ -182,9 +186,12 @@ struct UapApp {
     extra_agg: BTreeMap<String, MetricAgg>,
     sensor_agg: HashMap<String, MetricAgg>,
 
-    // Update checker state
+    // Update checker & 1-click self-updater state
     update_checking: bool,
+    update_installing: bool,
+    update_available: Option<ReleaseInfo>,
     update_status: Option<(bool, String)>,
+    pending_self_update_exit: bool,
 
     // Confirm modal
     confirm_modal: Option<(String, String, ConfirmAction)>,
@@ -262,7 +269,10 @@ impl UapApp {
             extra_agg: BTreeMap::new(),
             sensor_agg: HashMap::new(),
             update_checking: false,
+            update_installing: false,
+            update_available: None,
             update_status: None,
+            pending_self_update_exit: false,
             confirm_modal: None,
             tx,
             rx,
@@ -419,7 +429,7 @@ impl UapApp {
                 BgMsg::UpdateCheckResult(res) => {
                     self.update_checking = false;
                     match res {
-                        Ok(tag) => {
+                        Ok(rel) => {
                             let parse_sv = |s: &str| -> (u32, u32, u32) {
                                 let mut it = s.trim().trim_start_matches(['v', 'V']).split('.');
                                 let maj = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
@@ -431,24 +441,57 @@ impl UapApp {
                                     .unwrap_or(0);
                                 (maj, min, pat)
                             };
-                            let remote = parse_sv(&tag);
+                            let remote = parse_sv(&rel.tag);
                             let local = parse_sv(APP_VERSION);
                             if remote > local {
                                 self.update_status = Some((
                                     false,
-                                    format!("New release available: {} (current v{}).", tag, APP_VERSION),
+                                    format!("New release available: {} (current v{}).", rel.tag, APP_VERSION),
                                 ));
+                                self.update_available = Some(rel);
                             } else if remote == local {
+                                self.update_available = None;
                                 self.update_status = Some((true, format!("You are up to date (v{}).", APP_VERSION)));
                             } else {
+                                self.update_available = None;
                                 self.update_status = Some((
                                     true,
-                                    format!("You are on a newer build (v{}, latest release: {}).", APP_VERSION, tag),
+                                    format!("You are on a newer build (v{}, latest release: {}).", APP_VERSION, rel.tag),
                                 ));
                             }
                         }
                         Err(e) => {
+                            self.update_available = None;
                             self.update_status = Some((false, e));
+                        }
+                    }
+                }
+                BgMsg::UpdateStageResult(res) => {
+                    self.update_installing = false;
+                    match res {
+                        Ok(staged_dir) => {
+                            self.stop_perf_monitor();
+                            self.watcher_stop.store(true, Ordering::Relaxed);
+                            let _ = self.cfg.save();
+                            match launch_self_update_helper(&staged_dir) {
+                                Ok(()) => {
+                                    self.push_log("[Update] Update staged. Restarting UAP to apply update...");
+                                    self.status_text = "Applying update and restarting UAP...".into();
+                                    self.update_status = Some((true, "Applying update and restarting UAP...".into()));
+                                    self.pending_self_update_exit = true;
+                                }
+                                Err(e) => {
+                                    self.push_log(format!("[ERROR] Self-update launch failed: {}", e));
+                                    self.update_status = Some((false, e));
+                                    self.status_text = "Update failed.".into();
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            self.push_log(format!("[ERROR] Update download failed: {}", e));
+                            self.update_status = Some((false, e));
+                            self.status_text = "Update download failed.".into();
+                            self.progress = 0.0;
                         }
                     }
                 }
@@ -3345,9 +3388,16 @@ impl UapApp {
 
             // Updates & Links
             Self::section_label(p, ui, "UPDATES & LINKS");
+            let avail_rel = self.update_available.clone();
             ui.horizontal_wrapped(|ui| {
                 let chk_lbl = if self.update_checking { "Checking GitHub..." } else { "Check for Updates" };
-                if ui.add_enabled(!self.update_checking, self.accent_button(chk_lbl)).clicked() {
+                let chk_enabled = !self.update_checking && !self.update_installing;
+                let chk_btn = if avail_rel.is_some() {
+                    Self::subtle_button(p, chk_lbl)
+                } else {
+                    self.accent_button(chk_lbl)
+                };
+                if ui.add_enabled(chk_enabled, chk_btn).clicked() {
                     self.update_checking = true;
                     self.update_status = None;
                     let tx = self.tx.clone();
@@ -3356,6 +3406,33 @@ impl UapApp {
                         let _ = tx.send(BgMsg::UpdateCheckResult(res));
                     });
                 }
+
+                if let Some(rel) = avail_rel {
+                    if let Some(zip_url) = rel.zip_url {
+                        let inst_lbl = if self.update_installing {
+                            format!("Downloading {}...", rel.tag)
+                        } else {
+                            format!("Download & Install {}", rel.tag)
+                        };
+                        if ui.add_enabled(!self.update_installing, self.accent_button(&inst_lbl)).clicked() {
+                            self.update_installing = true;
+                            self.status_text = format!("Downloading UAP {} from GitHub...", rel.tag);
+                            self.progress = 0.35;
+                            self.update_status = Some((true, format!("Downloading {} and preparing auto-update...", rel.tag)));
+                            let tx = self.tx.clone();
+                            let tag = rel.tag.clone();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(BgMsg::Log(format!("[Update] Downloading {}...", zip_url)));
+                                let res = download_and_stage_update(GITHUB_REPO, &tag, &zip_url);
+                                let _ = tx.send(BgMsg::Progress(if res.is_ok() { 1.0 } else { 0.0 }));
+                                let _ = tx.send(BgMsg::UpdateStageResult(res));
+                            });
+                        }
+                    } else if ui.add(self.accent_button(&format!("Open Release {}", rel.tag))).clicked() {
+                        ctx.open_url(egui::OpenUrl::new_tab(rel.html_url));
+                    }
+                }
+
                 if ui.add(Self::subtle_button(p, "GitHub Repository")).clicked() {
                     ctx.open_url(egui::OpenUrl::new_tab(GITHUB_URL));
                 }
@@ -3506,7 +3583,15 @@ impl eframe::App for UapApp {
             self.titlebar_applied = apply_windows_titlebar(WINDOW_TITLE, self.cfg.dark_mode);
         }
         self.drain_bg();
-        if self.perf_running.load(Ordering::Relaxed) || self.busy || self.update_checking {
+        if self.pending_self_update_exit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if self.perf_running.load(Ordering::Relaxed)
+            || self.busy
+            || self.update_checking
+            || self.update_installing
+        {
             ctx.request_repaint_after(Duration::from_millis(250));
         } else {
             ctx.request_repaint_after(Duration::from_millis(900));
