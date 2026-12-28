@@ -1451,20 +1451,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
 
 [[package]]
-name = "hyperforge"
-version = "2.0.2"
-dependencies = [
- "chrono",
- "eframe",
- "egui",
- "egui_plot",
- "rfd",
- "serde",
- "serde_json",
- "winresource",
-]
-
-[[package]]
 name = "iana-time-zone"
 version = "0.1.65"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3272,6 +3258,20 @@ name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
+
+[[package]]
+name = "universal-android-profiler"
+version = "2.1.0"
+dependencies = [
+ "chrono",
+ "eframe",
+ "egui",
+ "egui_plot",
+ "rfd",
+ "serde",
+ "serde_json",
+ "winresource",
+]
 
 [[package]]
 name = "url"

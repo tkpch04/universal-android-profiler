@@ -8,7 +8,7 @@ mod theme;
 mod tweaks;
 
 use adb::{check_github_latest_release, AdbClient, DeviceEntry, DeviceInfo};
-use config::{AppConfig, APP_AUTHOR, APP_NAME, APP_VERSION, GITHUB_REPO, GITHUB_URL};
+use config::{AppConfig, APP_AUTHOR, APP_NAME, APP_SHORT, APP_VERSION, GITHUB_REPO, GITHUB_URL};
 use debloater::{
     disable_package, export_debloat_profile, import_debloat_profile, restore_package, scan_packages,
     uninstall_package, CURATED_BLOAT,
@@ -23,17 +23,16 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 use telemetry::{
-    compute_summary, export_csv, export_html_report, thermal_status_name, PerfSample,
-    SessionSummary, TelemetryMonitor,
+    compute_summary, export_csv, export_html_report, thermal_status_name, ChargingState, PerfSample,
+    SensorSource, SessionSummary, TelemetryMonitor,
 };
 use theme::{
     apply_visuals, apply_windows_titlebar, sanitize_setting, semantic_load_bar, semantic_temp_bar,
-    semantic_temp_text, Palette, DANGER, POCO_YELLOW, SERIES_A, SERIES_B, SERIES_C, SERIES_D,
-    SERIES_E, SERIES_F, SUCCESS, WARNING,
+    semantic_temp_text, Palette, DANGER, POCO_YELLOW, SUCCESS, WARNING,
 };
 use tweaks::{build_tweak_commands, export_snapshot, MAINTENANCE_TASKS, PRESETS, TWEAKS};
 
-const WINDOW_TITLE: &str = "HyperForge";
+const WINDOW_TITLE: &str = "Universal Android Profiler (UAP)";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NavTab {
@@ -132,7 +131,7 @@ enum ConfirmAction {
     ExitDevMode,
 }
 
-struct HyperForgeApp {
+struct UapApp {
     cfg: AppConfig,
     tab: NavTab,
     adb: AdbClient,
@@ -177,6 +176,7 @@ struct HyperForgeApp {
     perf_summary: SessionSummary,
     baseline_summary: Option<SessionSummary>,
     core_agg: [CoreAgg; 8],
+    cpu_cluster_agg: BTreeMap<String, MetricAgg>,
     gpu_agg: BTreeMap<String, MetricAgg>,
     npu_agg: BTreeMap<String, MetricAgg>,
     extra_agg: BTreeMap<String, MetricAgg>,
@@ -193,7 +193,7 @@ struct HyperForgeApp {
     rx: Receiver<BgMsg>,
 }
 
-impl HyperForgeApp {
+impl UapApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let cfg = AppConfig::load();
         Self::setup_fonts(&cc.egui_ctx);
@@ -256,6 +256,7 @@ impl HyperForgeApp {
             perf_summary: SessionSummary::default(),
             baseline_summary: None,
             core_agg: [CoreAgg::default(); 8],
+            cpu_cluster_agg: BTreeMap::new(),
             gpu_agg: BTreeMap::new(),
             npu_agg: BTreeMap::new(),
             extra_agg: BTreeMap::new(),
@@ -311,7 +312,7 @@ impl HyperForgeApp {
                                 let msg = if unauth {
                                     "Device unauthorized - tap 'Allow USB debugging' on your phone."
                                 } else {
-                                    "Listening for ADB devices... Plug in your Xiaomi / Redmi / POCO device via USB or connect Wireless ADB."
+                                    "Listening for ADB devices... Plug in any Android device via USB or connect Wireless ADB."
                                 };
                                 adb.serial = None;
                                 let _ = tx.send(BgMsg::DevicesUpdated {
@@ -463,6 +464,9 @@ impl HyperForgeApp {
                             }
                         }
                     }
+                    for (k, &v) in &sample.cpu_cluster_temps {
+                        self.cpu_cluster_agg.entry(k.clone()).or_default().push(v);
+                    }
                     for (k, &v) in &sample.gpu_temps {
                         self.gpu_agg.entry(k.clone()).or_default().push(v);
                     }
@@ -541,7 +545,7 @@ impl HyperForgeApp {
                         let msg = if unauth {
                             "Device unauthorized - tap 'Allow USB debugging' on your phone."
                         } else {
-                            "No authorized device found. Connect your Xiaomi / Redmi / POCO device via USB or Wireless ADB."
+                            "No authorized device found. Connect any Android device via USB or Wireless ADB."
                         };
                         let _ = tx.send(BgMsg::Log(format!("[WARN] {}", msg)));
                         let _ = tx.send(BgMsg::DevicesUpdated {
@@ -718,6 +722,7 @@ impl HyperForgeApp {
         self.perf_samples.clear();
         self.perf_summary = SessionSummary::default();
         self.core_agg = [CoreAgg::default(); 8];
+        self.cpu_cluster_agg.clear();
         self.gpu_agg.clear();
         self.npu_agg.clear();
         self.extra_agg.clear();
@@ -861,7 +866,7 @@ impl HyperForgeApp {
                 if ui.add_enabled(!self.perf_samples.is_empty(), Self::subtle_button(p, "Export HTML+CSV")).clicked() {
                     let safe_model = self.device_info.codename.replace(' ', "_");
                     if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name(format!("hyperforge_{}_{}.html", safe_model, chrono::Local::now().format("%Y%m%d_%H%M%S")))
+                        .set_file_name(format!("uap_{}_{}.html", safe_model, chrono::Local::now().format("%Y%m%d_%H%M%S")))
                         .add_filter("HTML Report", &["html"])
                         .save_file()
                     {
@@ -874,7 +879,7 @@ impl HyperForgeApp {
                 }
                 if ui.add_enabled(self.adb.serial.is_some(), Self::subtle_button(p, "Screenshot")).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name(format!("hyperforge_screen_{}.png", chrono::Local::now().format("%Y%m%d_%H%M%S")))
+                        .set_file_name(format!("uap_screen_{}.png", chrono::Local::now().format("%Y%m%d_%H%M%S")))
                         .add_filter("PNG", &["png"])
                         .save_file()
                     {
@@ -908,8 +913,8 @@ impl HyperForgeApp {
         let (t_code, curr_str, batt_str, pkg_str) = latest
             .as_ref()
             .map(|s| {
-                let c = match (s.current_ma, s.voltage_v) {
-                    (Some(ma), Some(v)) => format!(" · {:.0}mA @ {:.2}V", ma, v),
+                let c = match (s.current_ma_raw.or(s.current_ma), s.voltage_v) {
+                    (Some(ma), Some(v)) => format!(" · {:+.0}mA @ {:.2}V ({})", ma, v, s.charging_state.short_tag()),
                     _ => String::new(),
                 };
                 let b = s.battery_level.map(|l| format!(" · Batt {}%", l)).unwrap_or_default();
@@ -1066,10 +1071,17 @@ impl HyperForgeApp {
             let dev_sub = if let Some(ref e) = self.conn_error {
                 e.clone()
             } else {
-                format!("HyperOS {}  ·  {}", self.device_info.hyperos_version, self.device_info.codename)
+                format!("{}  ·  {}", self.device_info.hyperos_version, self.device_info.codename)
             };
             ui.columns(3, |cols| {
-                cols[0].label(RichText::new("DEVICE & HYPEROS").color(p.text_muted).size(10.0).strong());
+                cols[0].horizontal(|ui| {
+                    ui.label(RichText::new("DEVICE & OS").color(p.text_muted).size(10.0).strong());
+                    if self.adb.serial.is_some() {
+                        let oem_lbl = if self.device_info.is_hyperos { "HYPEROS" } else { "ANDROID" };
+                        let oem_col = if self.device_info.is_hyperos { POCO_YELLOW } else { p.text_muted };
+                        ui.label(RichText::new(oem_lbl).monospace().color(oem_col).strong().size(9.5));
+                    }
+                });
                 cols[0].add_space(3.0);
                 cols[0].label(RichText::new(&self.device_info.model).color(p.text_primary).size(16.5).strong());
                 cols[0].label(RichText::new(dev_sub).color(p.text_secondary).size(11.0));
@@ -1252,7 +1264,7 @@ impl HyperForgeApp {
             ui.horizontal(|ui| {
                 if ui.add(Self::subtle_button(p, "Export Diagnostic Snapshot (.json)")).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name(format!("hyperforge_snapshot_{}.json", chrono::Local::now().format("%Y%m%d_%H%M%S")))
+                        .set_file_name(format!("uap_snapshot_{}.json", chrono::Local::now().format("%Y%m%d_%H%M%S")))
                         .add_filter("JSON", &["json"])
                         .save_file()
                     {
@@ -1277,7 +1289,7 @@ impl HyperForgeApp {
                     if ui.add_enabled(!self.busy && self.adb.serial.is_some(), Self::subtle_button(p, "Exit Dev Mode (Safe)")).clicked() {
                         self.confirm_modal = Some((
                             "Exit Developer Mode".into(),
-                            "Turn off Wireless Debugging, USB Debugging, and Developer Options on your phone so sensitive apps (banking, e-wallet, government, anti-cheat) work normally again?\n\nNote: This disconnects HyperForge. If you used Wireless ADB (TCP/IP 5555), restart your phone once to fully close the port.".into(),
+                            "Turn off Wireless Debugging, USB Debugging, and Developer Options on your phone so sensitive apps (banking, e-wallet, government, anti-cheat) work normally again?\n\nNote: This disconnects UAP. If you used Wireless ADB (TCP/IP 5555), restart your phone once to fully close the port.".into(),
                             ConfirmAction::ExitDevMode,
                         ));
                     }
@@ -1364,23 +1376,31 @@ impl HyperForgeApp {
             ui.label(RichText::new(sub).monospace().color(p.text_secondary).size(10.5));
         };
 
+        let chg_state = s.map(|x| x.charging_state).unwrap_or(ChargingState::Unknown);
+        let pwr_lbl = if chg_state.is_external_power() {
+            "BATTERY POWER (NET)"
+        } else {
+            "BATTERY POWER"
+        };
+        let pwr_col = if chg_state.is_external_power() { WARNING } else { p.text_primary };
+
         if wide_kpi {
             ui.columns(5, |cols| {
                 draw_kpi(&mut cols[0], "LIVE FPS", &fps_v, fps_col, 22.0, &format!("Avg {} · 1% {} · Pk {}", sum.avg_fps, sum.low_1pct_fps, sum.max_fps));
-                draw_kpi(&mut cols[1], "FRAME TIME", &ft_v, p.text_primary, 22.0, &format!("P95 {}ms · Janks {}", sum.p95_frame_time_ms, sum.total_janks));
+                draw_kpi(&mut cols[1], "FRAME PACING", &ft_v, p.text_primary, 22.0, &format!("P99 {}ms · Miss {} · Jk {}", sum.p99_frame_time_ms, sum.total_missed_frames, sum.total_janks));
                 draw_kpi(&mut cols[2], "CPU & CLOCK", &cpu_v, p.text_primary, 19.0, &format!("CPU {} · GPU {}", ct, gt));
-                draw_kpi(&mut cols[3], "POWER & TEMP", &pwr_v, p.text_primary, 22.0, &format!("Skin {} · Batt {}{}", sk, bt, fpw));
+                draw_kpi(&mut cols[3], pwr_lbl, &pwr_v, pwr_col, 22.0, &format!("Skin {} · Batt {}{}", sk, bt, fpw));
                 draw_kpi(&mut cols[4], "MEMORY", &ram_v, p.text_primary, 19.0, &format!("Game PSS: {}", app_r));
             });
         } else {
             ui.columns(3, |cols| {
                 draw_kpi(&mut cols[0], "LIVE FPS", &fps_v, fps_col, 20.0, &format!("Avg {} · 1% {}", sum.avg_fps, sum.low_1pct_fps));
-                draw_kpi(&mut cols[1], "FRAME TIME", &ft_v, p.text_primary, 20.0, &format!("Janks {} · Big {}", sum.total_janks, sum.total_big_janks));
+                draw_kpi(&mut cols[1], "FRAME PACING", &ft_v, p.text_primary, 20.0, &format!("P99 {}ms · Miss {} · Jk {}", sum.p99_frame_time_ms, sum.total_missed_frames, sum.total_janks));
                 draw_kpi(&mut cols[2], "CPU & CLOCK", &cpu_v, p.text_primary, 17.5, &format!("CPU {} · GPU {}", ct, gt));
             });
             ui.add_space(6.0);
             ui.columns(2, |cols| {
-                draw_kpi(&mut cols[0], "POWER & TEMP", &pwr_v, p.text_primary, 19.0, &format!("Skin {} · Batt {}{}", sk, bt, fpw));
+                draw_kpi(&mut cols[0], pwr_lbl, &pwr_v, pwr_col, 19.0, &format!("Skin {} · Batt {}{}", sk, bt, fpw));
                 draw_kpi(&mut cols[1], "MEMORY", &ram_v, p.text_primary, 17.5, &format!("Game PSS: {}", app_r));
             });
         }
@@ -1470,11 +1490,11 @@ impl HyperForgeApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new("CPU & SoC Thermals").color(p.text_muted).size(11.5).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("● GPU {}", cur_gt)).monospace().color(SERIES_D).size(11.0));
+                ui.label(RichText::new(format!("● GPU {}", cur_gt)).monospace().color(p.series_d).size(11.0));
                 ui.add_space(10.0);
-                ui.label(RichText::new(format!("● CPU {}", cur_ct)).monospace().color(SERIES_C).size(11.0));
+                ui.label(RichText::new(format!("● CPU {}", cur_ct)).monospace().color(p.series_a).size(11.0));
                 ui.add_space(10.0);
-                ui.label(RichText::new(format!("● Load {}", cur_cpu)).monospace().color(SERIES_B).size(11.0).strong());
+                ui.label(RichText::new(format!("● Load {}", cur_cpu)).monospace().color(p.series_b).size(11.0).strong());
             });
         });
         let cpu_pts: PlotPoints = slice.iter().map(|s| [s.timestamp - latest_t, s.cpu_pct as f64]).collect();
@@ -1506,9 +1526,9 @@ impl HyperForgeApp {
             .allow_double_click_reset(false)
             .set_margin_fraction(Vec2::new(0.0, 0.02))
             .show(ui, |plot_ui| {
-                plot_ui.line(Line::new(cpu_pts).name("CPU %").color(SERIES_B).width(1.8_f32).fill(0.0_f32));
-                plot_ui.line(Line::new(ct_pts).name("CPU C").color(SERIES_A).width(1.9_f32));
-                plot_ui.line(Line::new(gt_pts).name("GPU C").color(SERIES_C).width(1.7_f32));
+                plot_ui.line(Line::new(cpu_pts).name("CPU %").color(p.series_b).width(1.8_f32).fill(0.0_f32));
+                plot_ui.line(Line::new(ct_pts).name("CPU C").color(p.series_a).width(1.9_f32));
+                plot_ui.line(Line::new(gt_pts).name("GPU C").color(p.series_d).width(1.7_f32));
             });
 
         ui.add_space(6.0);
@@ -1517,11 +1537,11 @@ impl HyperForgeApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Power & Chassis Thermals").color(p.text_muted).size(11.5).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("● Batt {}", cur_bt)).monospace().color(SERIES_D).size(11.0));
+                ui.label(RichText::new(format!("● Batt {}", cur_bt)).monospace().color(p.series_c).size(11.0));
                 ui.add_space(10.0);
-                ui.label(RichText::new(format!("● Skin {}", cur_sk)).monospace().color(SERIES_C).size(11.0));
+                ui.label(RichText::new(format!("● Skin {}", cur_sk)).monospace().color(p.series_a).size(11.0));
                 ui.add_space(10.0);
-                ui.label(RichText::new(format!("● Power {}", cur_pw)).monospace().color(SERIES_B).size(11.0).strong());
+                ui.label(RichText::new(format!("● Power {}", cur_pw)).monospace().color(p.series_b).size(11.0).strong());
             });
         });
         let pw_pts: PlotPoints = slice.iter().filter_map(|s| s.power_w.map(|w| [s.timestamp - latest_t, w as f64])).collect();
@@ -1553,9 +1573,9 @@ impl HyperForgeApp {
             .allow_double_click_reset(false)
             .set_margin_fraction(Vec2::new(0.0, 0.02))
             .show(ui, |plot_ui| {
-                plot_ui.line(Line::new(pw_pts).name("Power W").color(SERIES_B).width(1.8_f32).fill(0.0_f32));
-                plot_ui.line(Line::new(sk_pts).name("Skin C").color(SERIES_A).width(1.8_f32));
-                plot_ui.line(Line::new(bt_pts).name("Batt C").color(SERIES_C).width(1.7_f32));
+                plot_ui.line(Line::new(pw_pts).name("Power W").color(p.series_b).width(1.8_f32).fill(0.0_f32));
+                plot_ui.line(Line::new(sk_pts).name("Skin C").color(p.series_a).width(1.8_f32));
+                plot_ui.line(Line::new(bt_pts).name("Batt C").color(p.series_c).width(1.7_f32));
             });
     }
 
@@ -1606,6 +1626,28 @@ impl HyperForgeApp {
         ui.add_space(8.0);
         Self::hairline(p, ui);
         ui.add_space(10.0);
+
+        let src_badge = |ui: &mut egui::Ui, src: SensorSource| {
+            let col = match src {
+                SensorSource::HalDirect | SensorSource::SysfsDirect => SUCCESS,
+                SensorSource::ClusterZone | SensorSource::Calculated => WARNING,
+                SensorSource::Unavailable => p.text_muted,
+            };
+            egui::Frame::NONE
+                .fill(p.bg_card)
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(egui::Margin::symmetric(5, 1))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(src.tag()).monospace().color(col).strong().size(9.5))
+                        .on_hover_text(src.label());
+                });
+        };
+
+        let cpu_src = latest.as_ref().map(|s| s.cpu_temp_source).unwrap_or(SensorSource::Unavailable);
+        let gpu_src = latest.as_ref().map(|s| s.gpu_temp_source).unwrap_or(SensorSource::Unavailable);
+        let pwr_src = latest.as_ref().map(|s| s.power_source).unwrap_or(SensorSource::Unavailable);
+        let chg_st = latest.as_ref().map(|s| s.charging_state).unwrap_or(ChargingState::Unknown);
 
         // 4-Column Monochromatic Hardware Health Strip (semantic color ONLY on thermal thresholds)
         let cpu_agg = self.sensor_agg.get("cpu_peak").copied().unwrap_or_default();
@@ -1670,13 +1712,22 @@ impl HyperForgeApp {
                     .unwrap_or_else(|| "Detecting GPU...".into()),
             ),
             (
-                "POWER & DRAIN",
+                if chg_st.is_external_power() { "BATTERY POWER (NET)" } else { "BATTERY POWER" },
                 pwr_val.map(|w| format!("{:>5.2} W", w)).unwrap_or_else(|| " -.-- W".into()),
-                p.text_primary,
+                if chg_st.is_external_power() { WARNING } else { p.text_primary },
                 ma_val
                     .map(|ma| {
-                        let pct_hr = (ma / 6000.0) * 100.0;
-                        format!("{:>4.0} mA  |  ~{:>2.0}%/hr est", ma, pct_hr)
+                        let raw_s = latest
+                            .as_ref()
+                            .and_then(|s| s.current_ma_raw)
+                            .map(|r| format!("{:>+5.0} mA", r))
+                            .unwrap_or_else(|| format!("{:>4.0} mA", ma));
+                        if chg_st.is_external_power() {
+                            format!("{}  |  {} (unplug for SoC draw)", raw_s, chg_st.short_tag())
+                        } else {
+                            let pct_hr = (ma / 6000.0) * 100.0;
+                            format!("{}  |  ~{:>2.0}%/hr est", raw_s, pct_hr)
+                        }
                     })
                     .unwrap_or_else(|| "---- mA  |  ~--%/hr est".into()),
             ),
@@ -1738,9 +1789,9 @@ impl HyperForgeApp {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("CPU INDIVIDUAL CORE GRAPHS (CPU0 - CPU7)").color(p.text_muted).strong().size(11.0));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new("● Temp C").color(SERIES_A).size(11.0));
+                            ui.label(RichText::new("● Temp C").color(p.series_a).size(11.0));
                             ui.add_space(10.0);
-                            ui.label(RichText::new("● Load %").color(SERIES_B).size(11.0));
+                            ui.label(RichText::new("● Load %").color(p.series_c).size(11.0));
                         });
                     });
                     ui.add_space(8.0);
@@ -1819,8 +1870,8 @@ impl HyperForgeApp {
                                                 .allow_double_click_reset(false)
                                                 .set_margin_fraction(Vec2::new(0.0, 0.02))
                                                 .show(ui, |plot_ui| {
-                                                    plot_ui.line(Line::new(load_pts).name("Load %").color(SERIES_C).width(1.5_f32).fill(0.0_f32));
-                                                    plot_ui.line(Line::new(temp_pts).name("Temp C").color(SERIES_A).width(1.7_f32));
+                                                    plot_ui.line(Line::new(load_pts).name("Load %").color(p.series_c).width(1.5_f32).fill(0.0_f32));
+                                                    plot_ui.line(Line::new(temp_pts).name("Temp C").color(p.series_a).width(1.7_f32));
                                                 });
                                         });
                                 }
@@ -1832,12 +1883,27 @@ impl HyperForgeApp {
                     Self::hairline(p, ui);
                     ui.add_space(10.0);
 
-                    // 2. GPU Per-Zone Individual Thermal Graph (restrained monochrome/slate strokes)
-                    let gpu_palette = [SERIES_A, SERIES_B, SERIES_C, SERIES_D, SERIES_E, SERIES_F];
+                    // 2. GPU Per-Zone Individual Thermal Graph (tight dynamic Y-range so peaks & valleys pop clearly)
+                    let gpu_palette = [p.series_a, p.series_b, p.series_c, p.series_d, p.series_e, p.series_f];
                     let mut gpu_keys: Vec<String> = self.gpu_agg.keys().cloned().collect();
                     if gpu_keys.is_empty() {
                         gpu_keys = ["GPU0", "GPU1", "GPU2", "GPU3"].iter().map(|s| s.to_string()).collect();
                     }
+                    let mut gpu_y_min = f64::INFINITY;
+                    let mut gpu_y_max = f64::NEG_INFINITY;
+                    for s in &slice {
+                        for &t in s.gpu_temps.values() {
+                            gpu_y_min = gpu_y_min.min(t as f64);
+                            gpu_y_max = gpu_y_max.max(t as f64);
+                        }
+                    }
+                    let (gpu_lo, gpu_hi) = if gpu_y_min.is_finite() && gpu_y_max.is_finite() {
+                        let lo = (gpu_y_min - 2.0).floor().max(15.0);
+                        let hi = (gpu_y_max + 2.0).ceil().max(lo + 8.0);
+                        (lo, hi)
+                    } else {
+                        (30.0, 55.0)
+                    };
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("GPU ZONE TEMPS").color(p.text_muted).strong().size(11.0));
                         ui.add_space(8.0);
@@ -1850,11 +1916,11 @@ impl HyperForgeApp {
                     });
                     ui.add_space(4.0);
                     Plot::new("gpu_zones_plot")
-                        .height(145.0)
+                        .height(175.0)
                         .include_x(-win_f)
                         .include_x(0.0)
-                        .include_y(20.0)
-                        .include_y(95.0)
+                        .include_y(gpu_lo)
+                        .include_y(gpu_hi)
                         .show_grid(false)
                         .show_x(false)
                         .show_y(false)
@@ -1865,6 +1931,7 @@ impl HyperForgeApp {
                                 format!("{:.0}s", mark.value)
                             }
                         })
+                        .y_axis_formatter(|mark, _range| format!("{:.0}C", mark.value))
                         .label_formatter(|name, val| {
                             if name.is_empty() { String::new() } else { format!("{}: {:.1}C", name, val.y) }
                         })
@@ -1873,7 +1940,7 @@ impl HyperForgeApp {
                         .allow_scroll(false)
                         .allow_boxed_zoom(false)
                         .allow_double_click_reset(false)
-                        .set_margin_fraction(Vec2::new(0.0, 0.02))
+                        .set_margin_fraction(Vec2::new(0.0, 0.04))
                         .show(ui, |plot_ui| {
                             for (i, gk) in gpu_keys.iter().enumerate() {
                                 let col = gpu_palette[i % gpu_palette.len()];
@@ -1881,7 +1948,7 @@ impl HyperForgeApp {
                                     .iter()
                                     .filter_map(|s| s.gpu_temps.get(gk).map(|&t| [s.timestamp - latest_t, t as f64]))
                                     .collect();
-                                plot_ui.line(Line::new(pts).name(gk).color(col).width(1.8_f32));
+                                plot_ui.line(Line::new(pts).name(gk).color(col).width(1.9_f32));
                             }
                         });
 
@@ -1889,23 +1956,50 @@ impl HyperForgeApp {
                     Self::hairline(p, ui);
                     ui.add_space(10.0);
 
-                    // 3. SoC, NPU, DDR, Modem, Video, Camera, Skin & Battery Live Graph
+                    // 3. SoC, NPU, DDR, Modem, Video, Camera, Skin & Battery Live Graph (tight dynamic Y-range)
                     let extra_pick = |name: &str| self.extra_agg.get(name).filter(|a| a.count > 0).map(|a| a.pick(mmode));
                     let npu_pick = self.npu_agg.values().filter(|a| a.count > 0).map(|a| a.pick(mmode)).reduce(f32::max);
                     let sk_pick = if skin_agg.count > 0 { Some(skin_agg.pick(mmode)) } else { None };
                     let bt_pick = if batt_agg.count > 0 { Some(batt_agg.pick(mmode)) } else { None };
 
+                    let mut soc_y_min = f64::INFINITY;
+                    let mut soc_y_max = f64::NEG_INFINITY;
+                    for s in &slice {
+                        for t in [
+                            s.skin_temp_c,
+                            s.battery_temp_c,
+                            s.npu_temps.values().copied().reduce(f32::max),
+                            s.extra_temps.get("DDR").copied(),
+                            s.extra_temps.get("Modem").copied(),
+                            s.extra_temps.get("Video").copied(),
+                            s.extra_temps.get("Cam").copied(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        {
+                            soc_y_min = soc_y_min.min(t as f64);
+                            soc_y_max = soc_y_max.max(t as f64);
+                        }
+                    }
+                    let (soc_lo, soc_hi) = if soc_y_min.is_finite() && soc_y_max.is_finite() {
+                        let lo = (soc_y_min - 2.0).floor().max(15.0);
+                        let hi = (soc_y_max + 2.0).ceil().max(lo + 8.0);
+                        (lo, hi)
+                    } else {
+                        (30.0, 55.0)
+                    };
+
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("SOC · NPU · DDR · MODEM · SKIN · BATTERY").color(p.text_muted).strong().size(11.0));
                         ui.add_space(8.0);
                         for (lbl, val, col) in [
-                            ("Skin", sk_pick, SERIES_A),
-                            ("Batt", bt_pick, SERIES_B),
-                            ("NPU", npu_pick, SERIES_C),
-                            ("DDR", extra_pick("DDR"), SERIES_D),
-                            ("Modem", extra_pick("Modem"), SERIES_E),
-                            ("Video", extra_pick("Video"), SERIES_F),
-                            ("Cam", extra_pick("Cam"), SERIES_D),
+                            ("Skin", sk_pick, p.series_a),
+                            ("Batt", bt_pick, p.series_b),
+                            ("NPU", npu_pick, p.series_c),
+                            ("DDR", extra_pick("DDR"), p.series_d),
+                            ("Modem", extra_pick("Modem"), p.series_e),
+                            ("Video", extra_pick("Video"), p.series_f),
+                            ("Cam", extra_pick("Cam"), p.series_d),
                         ] {
                             let t = val.map(|v| format!("● {} {:>4.1}C", lbl, v)).unwrap_or_else(|| format!("● {} --.-C", lbl));
                             ui.label(RichText::new(t).monospace().color(col).size(11.5));
@@ -1913,11 +2007,11 @@ impl HyperForgeApp {
                     });
                     ui.add_space(4.0);
                     Plot::new("soc_extras_plot")
-                        .height(155.0)
+                        .height(175.0)
                         .include_x(-win_f)
                         .include_x(0.0)
-                        .include_y(20.0)
-                        .include_y(85.0)
+                        .include_y(soc_lo)
+                        .include_y(soc_hi)
                         .show_grid(false)
                         .show_x(false)
                         .show_y(false)
@@ -1928,6 +2022,7 @@ impl HyperForgeApp {
                                 format!("{:.0}s", mark.value)
                             }
                         })
+                        .y_axis_formatter(|mark, _range| format!("{:.0}C", mark.value))
                         .label_formatter(|name, val| {
                             if name.is_empty() { String::new() } else { format!("{}: {:.1}C", name, val.y) }
                         })
@@ -1936,7 +2031,7 @@ impl HyperForgeApp {
                         .allow_scroll(false)
                         .allow_boxed_zoom(false)
                         .allow_double_click_reset(false)
-                        .set_margin_fraction(Vec2::new(0.0, 0.02))
+                        .set_margin_fraction(Vec2::new(0.0, 0.04))
                         .show(ui, |plot_ui| {
                             let npu_pts: PlotPoints = slice
                                 .iter()
@@ -1967,13 +2062,13 @@ impl HyperForgeApp {
                                 .filter_map(|s| s.battery_temp_c.map(|t| [s.timestamp - latest_t, t as f64]))
                                 .collect();
 
-                            plot_ui.line(Line::new(sk_pts).name("Skin").color(SERIES_A).width(2.0_f32));
-                            plot_ui.line(Line::new(bt_pts).name("Batt").color(SERIES_B).width(1.9_f32));
-                            plot_ui.line(Line::new(npu_pts).name("NPU").color(SERIES_C).width(1.7_f32));
-                            plot_ui.line(Line::new(ddr_pts).name("DDR").color(SERIES_D).width(1.6_f32));
-                            plot_ui.line(Line::new(mdm_pts).name("Modem").color(SERIES_E).width(1.6_f32));
-                            plot_ui.line(Line::new(vid_pts).name("Video").color(SERIES_F).width(1.5_f32));
-                            plot_ui.line(Line::new(cam_pts).name("Cam").color(SERIES_D).width(1.5_f32));
+                            plot_ui.line(Line::new(sk_pts).name("Skin").color(p.series_a).width(2.0_f32));
+                            plot_ui.line(Line::new(bt_pts).name("Batt").color(p.series_b).width(1.9_f32));
+                            plot_ui.line(Line::new(npu_pts).name("NPU").color(p.series_c).width(1.8_f32));
+                            plot_ui.line(Line::new(ddr_pts).name("DDR").color(p.series_d).width(1.7_f32));
+                            plot_ui.line(Line::new(mdm_pts).name("Modem").color(p.series_e).width(1.7_f32));
+                            plot_ui.line(Line::new(vid_pts).name("Video").color(p.series_f).width(1.6_f32));
+                            plot_ui.line(Line::new(cam_pts).name("Cam").color(p.series_d).width(1.6_f32));
                         });
                     ui.add_space(10.0);
                 });
@@ -1981,43 +2076,59 @@ impl HyperForgeApp {
 
             SensorViewMode::ThermalMap => {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    let mut zones: Vec<(String, &'static str, MetricAgg)> = Vec::new();
+                    let mut cpu_core_zones: Vec<(String, MetricAgg)> = Vec::new();
                     for (i, core) in self.core_agg.iter().enumerate() {
                         if core.temp.count > 0 {
-                            zones.push((format!("CPU{}", i), "CPU Core", core.temp));
+                            cpu_core_zones.push((format!("CPU{}", i), core.temp));
                         }
                     }
-                    for (k, a) in &self.gpu_agg {
-                        if a.count > 0 {
-                            zones.push((k.clone(), "GPU Zone", *a));
-                        }
-                    }
-                    for (k, a) in &self.npu_agg {
-                        if a.count > 0 {
-                            zones.push((k.clone(), "NPU / AI", *a));
-                        }
-                    }
-                    for (k, a) in &self.extra_agg {
-                        if a.count > 0 {
-                            zones.push((k.clone(), "SoC Subsys", *a));
-                        }
-                    }
+                    let cpu_cluster_zones: Vec<(String, MetricAgg)> = self
+                        .cpu_cluster_agg
+                        .iter()
+                        .filter(|(_, a)| a.count > 0)
+                        .map(|(k, a)| (k.clone(), *a))
+                        .collect();
+                    let gpu_zones: Vec<(String, MetricAgg)> = self
+                        .gpu_agg
+                        .iter()
+                        .filter(|(_, a)| a.count > 0)
+                        .map(|(k, a)| (k.clone(), *a))
+                        .collect();
+                    let npu_zones: Vec<(String, MetricAgg)> = self
+                        .npu_agg
+                        .iter()
+                        .filter(|(_, a)| a.count > 0)
+                        .map(|(k, a)| (k.clone(), *a))
+                        .collect();
+                    let soc_zones: Vec<(String, MetricAgg)> = self
+                        .extra_agg
+                        .iter()
+                        .filter(|(_, a)| a.count > 0)
+                        .map(|(k, a)| (k.clone(), *a))
+                        .collect();
+                    let mut ext_zones: Vec<(String, MetricAgg)> = Vec::new();
                     if skin_agg.count > 0 {
-                        zones.push(("Chassis / Skin".into(), "External", skin_agg));
+                        ext_zones.push(("Chassis / Skin".into(), skin_agg));
                     }
                     if batt_agg.count > 0 {
-                        zones.push(("Battery Cell".into(), "Battery", batt_agg));
+                        ext_zones.push(("Battery Cell".into(), batt_agg));
                     }
 
-                    // Keep fixed deterministic hardware order (CPU0-7, GPU, NPU, SoC, Skin, Battery) so rows never jump around!
-                    let hottest = zones
+                    let all_iter = cpu_core_zones
                         .iter()
+                        .chain(cpu_cluster_zones.iter())
+                        .chain(gpu_zones.iter())
+                        .chain(npu_zones.iter())
+                        .chain(soc_zones.iter())
+                        .chain(ext_zones.iter());
+
+                    let hottest = all_iter
                         .max_by(|a, b| {
-                            a.2.pick(mmode)
-                                .partial_cmp(&b.2.pick(mmode))
+                            a.1.pick(mmode)
+                                .partial_cmp(&b.1.pick(mmode))
                                 .unwrap_or(std::cmp::Ordering::Equal)
                         })
-                        .map(|(n, _, a)| (n.as_str(), a.pick(mmode)));
+                        .map(|(n, a)| (n.as_str(), a.pick(mmode)));
                     let (diag_title, diag_col) = match hottest {
                         Some((n, t)) if t >= 75.0 => (format!("THROTTLING RISK: {} at {:.1} C", n, t), DANGER),
                         Some((n, t)) if t >= 60.0 => (format!("ELEVATED LOAD: Hottest {} at {:.1} C (Headroom {:.0} C)", n, t, (85.0 - t).max(0.0)), WARNING),
@@ -2027,46 +2138,98 @@ impl HyperForgeApp {
                     ui.label(RichText::new(diag_title).color(diag_col).strong().size(13.0));
                     ui.add_space(10.0);
 
-                    if !zones.is_empty() {
-                        let two_col = ui.available_width() >= 1080.0 && zones.len() > 10;
-                        let draw_table = |ui: &mut egui::Ui, id: &str, slice: &[(String, &'static str, MetricAgg)], bw: f32| {
-                            egui::Grid::new(id).striped(true).num_columns(6).spacing([10.0, 6.0]).show(ui, |ui| {
-                                Self::fixed_cell(ui, 108.0, RichText::new("Sensor").color(p.text_muted).size(11.0).strong(), egui::Align::Min);
-                                Self::fixed_cell(ui, 76.0, RichText::new("Domain").color(p.text_muted).size(11.0).strong(), egui::Align::Min);
-                                Self::fixed_cell(ui, bw, RichText::new("Thermal Level").color(p.text_muted).size(11.0).strong(), egui::Align::Min);
-                                Self::fixed_cell(ui, 56.0, RichText::new("Cur").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
-                                Self::fixed_cell(ui, 56.0, RichText::new("Avg").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
-                                Self::fixed_cell(ui, 56.0, RichText::new("Peak").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
-                                ui.end_row();
-                                for (name, domain, agg) in slice {
-                                    let v = agg.pick(mmode);
-                                    let bar_col = semantic_temp_bar(v);
-                                    Self::fixed_cell(ui, 108.0, RichText::new(name).monospace().color(p.text_primary).strong().size(12.5), egui::Align::Min);
-                                    Self::fixed_cell(ui, 76.0, RichText::new(*domain).color(p.text_muted).size(11.0), egui::Align::Min);
-                                    ui.add(
-                                        egui::ProgressBar::new((v / 100.0).clamp(0.0, 1.0))
-                                            .desired_width(bw)
-                                            .desired_height(10.0)
-                                            .fill(bar_col),
-                                    );
-                                    Self::fixed_cell(ui, 56.0, RichText::new(format!("{:>5.1}C", agg.cur)).monospace().color(semantic_temp_text(p, agg.cur)).strong().size(12.5), egui::Align::Max);
-                                    Self::fixed_cell(ui, 56.0, RichText::new(format!("{:>5.1}C", agg.avg())).monospace().color(p.text_secondary).size(12.0), egui::Align::Max);
-                                    Self::fixed_cell(ui, 56.0, RichText::new(format!("{:>5.1}C", agg.max)).monospace().color(semantic_temp_text(p, agg.max)).strong().size(12.0), egui::Align::Max);
+                    let draw_group = |ui: &mut egui::Ui,
+                                      id: &str,
+                                      title: &str,
+                                      badge: Option<SensorSource>,
+                                      rows: &[(String, MetricAgg)],
+                                      bw: f32| {
+                        if rows.is_empty() {
+                            return;
+                        }
+                        egui::Frame::NONE
+                            .fill(p.bg_card)
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.set_min_width((ui.available_width() - 2.0).max(200.0));
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(title).color(p.text_muted).strong().size(10.5));
+                                    if let Some(src) = badge {
+                                        src_badge(ui, src);
+                                    }
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let peak_grp = rows.iter().map(|(_, a)| a.pick(mmode)).fold(0.0f32, f32::max);
+                                        ui.label(
+                                            RichText::new(format!("Max {:>4.1}C", peak_grp))
+                                                .monospace()
+                                                .color(semantic_temp_text(p, peak_grp))
+                                                .size(10.5),
+                                        );
+                                    });
+                                });
+                                ui.add_space(6.0);
+                                egui::Grid::new(id).striped(true).num_columns(5).spacing([10.0, 5.5]).show(ui, |ui| {
+                                    Self::fixed_cell(ui, 110.0, RichText::new("Sensor").color(p.text_muted).size(10.5).strong(), egui::Align::Min);
+                                    Self::fixed_cell(ui, bw, RichText::new("Thermal Level").color(p.text_muted).size(10.5).strong(), egui::Align::Min);
+                                    Self::fixed_cell(ui, 54.0, RichText::new("Cur").color(p.text_muted).size(10.5).strong(), egui::Align::Max);
+                                    Self::fixed_cell(ui, 54.0, RichText::new("Avg").color(p.text_muted).size(10.5).strong(), egui::Align::Max);
+                                    Self::fixed_cell(ui, 54.0, RichText::new("Peak").color(p.text_muted).size(10.5).strong(), egui::Align::Max);
                                     ui.end_row();
-                                }
+                                    for (name, agg) in rows {
+                                        let v = agg.pick(mmode);
+                                        let bar_col = semantic_temp_bar(v);
+                                        Self::fixed_cell(ui, 110.0, RichText::new(name).monospace().color(p.text_primary).strong().size(12.0), egui::Align::Min);
+                                        ui.add(
+                                            egui::ProgressBar::new((v / 100.0).clamp(0.0, 1.0))
+                                                .desired_width(bw)
+                                                .desired_height(9.0)
+                                                .fill(bar_col),
+                                        );
+                                        Self::fixed_cell(ui, 54.0, RichText::new(format!("{:>5.1}C", agg.cur)).monospace().color(semantic_temp_text(p, agg.cur)).strong().size(12.0), egui::Align::Max);
+                                        Self::fixed_cell(ui, 54.0, RichText::new(format!("{:>5.1}C", agg.avg())).monospace().color(p.text_secondary).size(11.5), egui::Align::Max);
+                                        Self::fixed_cell(ui, 54.0, RichText::new(format!("{:>5.1}C", agg.max)).monospace().color(semantic_temp_text(p, agg.max)).strong().size(11.5), egui::Align::Max);
+                                        ui.end_row();
+                                    }
+                                });
                             });
-                        };
+                        ui.add_space(10.0);
+                    };
 
+                    let has_any = !cpu_core_zones.is_empty()
+                        || !cpu_cluster_zones.is_empty()
+                        || !gpu_zones.is_empty()
+                        || !npu_zones.is_empty()
+                        || !soc_zones.is_empty()
+                        || !ext_zones.is_empty();
+
+                    if has_any {
+                        let two_col = ui.available_width() >= 980.0;
                         if two_col {
-                            let mid = zones.len().div_ceil(2);
-                            let col_w = (ui.available_width() / 2.0 - 430.0).clamp(90.0, 300.0);
-                            ui.columns(2, |cols| {
-                                draw_table(&mut cols[0], "tmap_left", &zones[..mid], col_w);
-                                draw_table(&mut cols[1], "tmap_right", &zones[mid..], col_w);
+                            let col_w = (ui.available_width() / 2.0 - 360.0).clamp(90.0, 290.0);
+                            ui.scope(|ui| {
+                                ui.spacing_mut().item_spacing.x = 14.0;
+                                ui.columns(2, |cols| {
+                                    // Left column: Compute (CPU Cores -> CPU Clusters -> GPU Zones)
+                                    draw_group(&mut cols[0], "tmap_cpu_cores", "CPU CORES", Some(cpu_src), &cpu_core_zones, col_w);
+                                    draw_group(&mut cols[0], "tmap_cpu_clusters", "CPU CLUSTERS", None, &cpu_cluster_zones, col_w);
+                                    draw_group(&mut cols[0], "tmap_gpu_zones", "GPU ZONES", Some(gpu_src), &gpu_zones, col_w);
+
+                                    // Right column: Accelerators, Subsystems & External (NPU -> SoC -> Chassis & Battery)
+                                    draw_group(&mut cols[1], "tmap_npu_zones", "NPU / AI ACCELERATOR", None, &npu_zones, col_w);
+                                    draw_group(&mut cols[1], "tmap_soc_zones", "SOC SUBSYSTEMS", None, &soc_zones, col_w);
+                                    draw_group(&mut cols[1], "tmap_ext_zones", "CHASSIS & BATTERY", None, &ext_zones, col_w);
+                                });
                             });
                         } else {
-                            let bar_w = (ui.available_width() - 440.0).clamp(120.0, 460.0);
-                            draw_table(ui, "tmap_single", &zones, bar_w);
+                            let bar_w = (ui.available_width() - 360.0).clamp(110.0, 460.0);
+                            draw_group(ui, "tmap_cpu_cores", "CPU CORES", Some(cpu_src), &cpu_core_zones, bar_w);
+                            draw_group(ui, "tmap_cpu_clusters", "CPU CLUSTERS", None, &cpu_cluster_zones, bar_w);
+                            draw_group(ui, "tmap_gpu_zones", "GPU ZONES", Some(gpu_src), &gpu_zones, bar_w);
+                            draw_group(ui, "tmap_npu_zones", "NPU / AI ACCELERATOR", None, &npu_zones, bar_w);
+                            draw_group(ui, "tmap_soc_zones", "SOC SUBSYSTEMS", None, &soc_zones, bar_w);
+                            draw_group(ui, "tmap_ext_zones", "CHASSIS & BATTERY", None, &ext_zones, bar_w);
                         }
                     }
                 });
@@ -2084,8 +2247,12 @@ impl HyperForgeApp {
 
                 let render_left = |ui: &mut egui::Ui,
                                    latest: &Option<PerfSample>,
-                                   core_agg: &[CoreAgg; 8]| {
-                    ui.label(RichText::new("CPU PER-CORE TELEMETRY (CPU0 - CPU7)").color(p.text_muted).strong().size(11.0));
+                                   core_agg: &[CoreAgg; 8],
+                                   cpu_cluster_agg: &BTreeMap<String, MetricAgg>| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("CPU PER-CORE TELEMETRY (CPU0 - CPU7)").color(p.text_muted).strong().size(11.0));
+                        src_badge(ui, cpu_src);
+                    });
                     ui.add_space(6.0);
                     egui::Grid::new("cpu_cores_grid").striped(true).num_columns(5).spacing([10.0, 7.0]).show(ui, |ui| {
                         Self::fixed_cell(ui, 42.0, RichText::new("Core").color(p.text_muted).size(11.0).strong(), egui::Align::Min);
@@ -2126,6 +2293,22 @@ impl HyperForgeApp {
                         }
                     });
 
+                    if !cpu_cluster_agg.is_empty() && cpu_src == SensorSource::ClusterZone {
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("CPU Cluster Sensors (no per-core HAL):").color(p.text_muted).size(11.0));
+                            for (k, a) in cpu_cluster_agg {
+                                ui.label(
+                                    RichText::new(format!("{} {:.1}C", k, a.pick(mmode)))
+                                        .monospace()
+                                        .color(semantic_temp_text(p, a.pick(mmode)))
+                                        .strong()
+                                        .size(11.5),
+                                );
+                            }
+                        });
+                    }
+
                     ui.add_space(16.0);
                     Self::hairline(p, ui);
                     ui.add_space(12.0);
@@ -2161,61 +2344,76 @@ impl HyperForgeApp {
                     }
                 };
 
-                let render_right = |ui: &mut egui::Ui,
-                                    latest: &Option<PerfSample>,
-                                    gpu_agg: &BTreeMap<String, MetricAgg>,
-                                    npu_agg: &BTreeMap<String, MetricAgg>,
-                                    extra_agg: &BTreeMap<String, MetricAgg>,
-                                    sensor_agg: &HashMap<String, MetricAgg>| {
-                    ui.label(RichText::new("GPU · NPU · SOC SUBSYSTEM SENSORS").color(p.text_muted).strong().size(11.0));
+                let render_soc_zones = |ui: &mut egui::Ui,
+                                        gpu_agg: &BTreeMap<String, MetricAgg>,
+                                        npu_agg: &BTreeMap<String, MetricAgg>,
+                                        extra_agg: &BTreeMap<String, MetricAgg>| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("GPU · NPU · SOC SUBSYSTEM SENSORS").color(p.text_muted).strong().size(11.0));
+                        src_badge(ui, gpu_src);
+                    });
                     ui.add_space(6.0);
-                    egui::Grid::new("soc_zones_grid").striped(true).num_columns(4).spacing([12.0, 6.5]).show(ui, |ui| {
-                        Self::fixed_cell(ui, 92.0, RichText::new("Zone").color(p.text_muted).size(11.0).strong(), egui::Align::Min);
-                        Self::fixed_cell(ui, 68.0, RichText::new("Current").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
-                        Self::fixed_cell(ui, 68.0, RichText::new("Avg").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
-                        Self::fixed_cell(ui, 68.0, RichText::new("Peak").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
+                    egui::Grid::new("soc_zones_grid").striped(true).num_columns(4).spacing([10.0, 5.5]).show(ui, |ui| {
+                        Self::fixed_cell(ui, 96.0, RichText::new("Zone").color(p.text_muted).size(11.0).strong(), egui::Align::Min);
+                        Self::fixed_cell(ui, 64.0, RichText::new("Current").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
+                        Self::fixed_cell(ui, 64.0, RichText::new("Avg").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
+                        Self::fixed_cell(ui, 64.0, RichText::new("Peak").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
                         ui.end_row();
                         let mut any_row = false;
-                        for (k, a) in gpu_agg.iter().chain(npu_agg.iter()).chain(extra_agg.iter()) {
+                        for (grp_title, map) in [
+                            ("GPU ZONES", gpu_agg),
+                            ("NPU / AI", npu_agg),
+                            ("SOC SUBSYSTEMS", extra_agg),
+                        ] {
+                            if map.is_empty() {
+                                continue;
+                            }
                             any_row = true;
-                            Self::fixed_cell(ui, 92.0, RichText::new(k).monospace().color(p.text_secondary).strong().size(12.5), egui::Align::Min);
-                            Self::fixed_cell(ui, 68.0, RichText::new(format!("{:>5.1} C", a.cur)).monospace().color(semantic_temp_text(p, a.cur)).strong().size(12.5), egui::Align::Max);
-                            Self::fixed_cell(ui, 68.0, RichText::new(format!("{:>5.1} C", a.avg())).monospace().color(p.text_secondary).size(12.0), egui::Align::Max);
-                            Self::fixed_cell(ui, 68.0, RichText::new(format!("{:>5.1} C", a.max)).monospace().color(semantic_temp_text(p, a.max)).strong().size(12.0), egui::Align::Max);
+                            Self::fixed_cell(ui, 96.0, RichText::new(grp_title).color(p.text_muted).strong().size(9.5), egui::Align::Min);
+                            Self::fixed_cell(ui, 64.0, RichText::new("").size(9.5), egui::Align::Max);
+                            Self::fixed_cell(ui, 64.0, RichText::new("").size(9.5), egui::Align::Max);
+                            Self::fixed_cell(ui, 64.0, RichText::new("").size(9.5), egui::Align::Max);
                             ui.end_row();
+                            for (k, a) in map {
+                                Self::fixed_cell(ui, 96.0, RichText::new(k).monospace().color(p.text_secondary).strong().size(12.0), egui::Align::Min);
+                                Self::fixed_cell(ui, 64.0, RichText::new(format!("{:>5.1} C", a.cur)).monospace().color(semantic_temp_text(p, a.cur)).strong().size(12.0), egui::Align::Max);
+                                Self::fixed_cell(ui, 64.0, RichText::new(format!("{:>5.1} C", a.avg())).monospace().color(p.text_secondary).size(11.5), egui::Align::Max);
+                                Self::fixed_cell(ui, 64.0, RichText::new(format!("{:>5.1} C", a.max)).monospace().color(semantic_temp_text(p, a.max)).strong().size(11.5), egui::Align::Max);
+                                ui.end_row();
+                            }
                         }
                         if !any_row {
                             for name in ["GPU0", "GPU1", "GPU2", "DDR / Modem"] {
-                                Self::fixed_cell(ui, 92.0, RichText::new(name).monospace().color(p.text_muted).size(12.5), egui::Align::Min);
-                                Self::fixed_cell(ui, 68.0, RichText::new(" --.- C").monospace().color(p.text_muted).size(12.5), egui::Align::Max);
-                                Self::fixed_cell(ui, 68.0, RichText::new(" --.- C").monospace().color(p.text_muted).size(12.5), egui::Align::Max);
-                                Self::fixed_cell(ui, 68.0, RichText::new(" --.- C").monospace().color(p.text_muted).size(12.5), egui::Align::Max);
+                                Self::fixed_cell(ui, 96.0, RichText::new(name).monospace().color(p.text_muted).size(12.0), egui::Align::Min);
+                                Self::fixed_cell(ui, 64.0, RichText::new(" --.- C").monospace().color(p.text_muted).size(12.0), egui::Align::Max);
+                                Self::fixed_cell(ui, 64.0, RichText::new(" --.- C").monospace().color(p.text_muted).size(12.0), egui::Align::Max);
+                                Self::fixed_cell(ui, 64.0, RichText::new(" --.- C").monospace().color(p.text_muted).size(12.0), egui::Align::Max);
                                 ui.end_row();
                             }
                         }
                     });
+                };
 
-                    if let Some(ref s) = latest {
-                        if !s.active_layer.is_empty() {
-                            ui.add_space(6.0);
-                            ui.add(egui::Label::new(RichText::new(format!("SurfaceFlinger: {}", s.active_layer)).monospace().color(p.text_muted).size(11.0)).truncate());
+                let render_power_and_meta = |ui: &mut egui::Ui,
+                                             latest: &Option<PerfSample>,
+                                             sensor_agg: &HashMap<String, MetricAgg>| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("BATTERY POWER & THERMALS").color(p.text_muted).strong().size(11.0));
+                        src_badge(ui, pwr_src);
+                        if chg_st != ChargingState::Unknown {
+                            let c_col = if chg_st.is_external_power() { WARNING } else { SUCCESS };
+                            ui.label(RichText::new(chg_st.label()).monospace().color(c_col).size(10.5).strong());
                         }
-                    }
-
-                    ui.add_space(16.0);
-                    Self::hairline(p, ui);
-                    ui.add_space(12.0);
-
-                    ui.label(RichText::new("POWER, BATTERY & THERMALS").color(p.text_muted).strong().size(11.0));
+                    });
                     ui.add_space(6.0);
-                    egui::Grid::new("pwr_grid").striped(true).num_columns(4).spacing([10.0, 6.5]).show(ui, |ui| {
-                        Self::fixed_cell(ui, 138.0, RichText::new("Sensor").color(p.text_muted).size(11.0).strong(), egui::Align::Min);
-                        Self::fixed_cell(ui, 76.0, RichText::new("Current").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
-                        Self::fixed_cell(ui, 76.0, RichText::new("Avg").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
-                        Self::fixed_cell(ui, 134.0, RichText::new("Min / Peak").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
+                    egui::Grid::new("pwr_grid").striped(true).num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
+                        Self::fixed_cell(ui, 134.0, RichText::new("Sensor").color(p.text_muted).size(11.0).strong(), egui::Align::Min);
+                        Self::fixed_cell(ui, 68.0, RichText::new("Current").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
+                        Self::fixed_cell(ui, 68.0, RichText::new("Avg").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
+                        Self::fixed_cell(ui, 122.0, RichText::new("Min / Peak").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
                         ui.end_row();
                         let rows: [(&str, &str, &str, bool); 7] = [
-                            ("power_w", "Battery Power Draw", "W", false),
+                            ("power_w", "Battery Power", "W", false),
                             ("current_ma", "Battery Current", "mA", false),
                             ("voltage_v", "Battery Voltage", "V", false),
                             ("skin_temp", "Chassis / Skin Temp", "C", true),
@@ -2225,7 +2423,7 @@ impl HyperForgeApp {
                         ];
                         for (k, label, unit, is_temp) in rows {
                             let agg = sensor_agg.get(k).copied();
-                            Self::fixed_cell(ui, 138.0, RichText::new(label).color(p.text_secondary).size(12.0), egui::Align::Min);
+                            Self::fixed_cell(ui, 134.0, RichText::new(label).color(p.text_secondary).size(12.0), egui::Align::Min);
                             match agg {
                                 Some(a) if a.count > 0 => {
                                     let val_disp = a.pick(mmode);
@@ -2241,33 +2439,84 @@ impl HyperForgeApp {
                                             format!("{:>5.1} C", v)
                                         }
                                     };
-                                    Self::fixed_cell(ui, 76.0, RichText::new(fmt_v(val_disp)).monospace().color(col).strong().size(12.5), egui::Align::Max);
-                                    Self::fixed_cell(ui, 76.0, RichText::new(fmt_v(a.avg())).monospace().color(p.text_secondary).size(12.0), egui::Align::Max);
-                                    Self::fixed_cell(ui, 134.0, RichText::new(format!("{} / {}", fmt_v(a.min).trim(), fmt_v(a.max).trim())).monospace().color(p.text_muted).size(11.5), egui::Align::Max);
+                                    Self::fixed_cell(ui, 68.0, RichText::new(fmt_v(val_disp)).monospace().color(col).strong().size(12.0), egui::Align::Max);
+                                    Self::fixed_cell(ui, 68.0, RichText::new(fmt_v(a.avg())).monospace().color(p.text_secondary).size(11.5), egui::Align::Max);
+                                    Self::fixed_cell(ui, 122.0, RichText::new(format!("{} / {}", fmt_v(a.min).trim(), fmt_v(a.max).trim())).monospace().color(p.text_muted).size(11.0), egui::Align::Max);
                                 }
                                 _ => {
-                                    Self::fixed_cell(ui, 76.0, RichText::new("--").monospace().color(p.text_muted).size(12.5), egui::Align::Max);
-                                    Self::fixed_cell(ui, 76.0, RichText::new("--").monospace().color(p.text_muted).size(12.0), egui::Align::Max);
-                                    Self::fixed_cell(ui, 134.0, RichText::new("-- / --").monospace().color(p.text_muted).size(11.5), egui::Align::Max);
+                                    Self::fixed_cell(ui, 68.0, RichText::new("--").monospace().color(p.text_muted).size(12.0), egui::Align::Max);
+                                    Self::fixed_cell(ui, 68.0, RichText::new("--").monospace().color(p.text_muted).size(11.5), egui::Align::Max);
+                                    Self::fixed_cell(ui, 122.0, RichText::new("-- / --").monospace().color(p.text_muted).size(11.0), egui::Align::Max);
                                 }
                             }
                             ui.end_row();
                         }
                     });
+
+                    ui.add_space(16.0);
+                    Self::hairline(p, ui);
+                    ui.add_space(10.0);
+
+                    ui.label(RichText::new("SENSOR PROVENANCE & SURFACE").color(p.text_muted).strong().size(11.0));
+                    ui.add_space(6.0);
+                    let gpu_load_src = if latest.as_ref().and_then(|s| s.gpu_util_pct).is_some() {
+                        SensorSource::SysfsDirect
+                    } else {
+                        SensorSource::Unavailable
+                    };
+                    egui::Grid::new("prov_grid").striped(true).num_columns(2).spacing([12.0, 5.5]).show(ui, |ui| {
+                        for (lbl, src) in [
+                            ("CPU Thermal Zones", cpu_src),
+                            ("GPU Thermal Zones", gpu_src),
+                            ("Battery Fuel Gauge", pwr_src),
+                            ("GPU Utilization (sysfs)", gpu_load_src),
+                        ] {
+                            Self::fixed_cell(ui, 175.0, RichText::new(lbl).color(p.text_secondary).size(11.5), egui::Align::Min);
+                            ui.horizontal(|ui| {
+                                src_badge(ui, src);
+                                ui.label(RichText::new(src.label()).color(p.text_muted).size(11.0));
+                            });
+                            ui.end_row();
+                        }
+                    });
+                    if let Some(ref s) = latest {
+                        if !s.active_layer.is_empty() {
+                            ui.add_space(8.0);
+                            ui.add(egui::Label::new(RichText::new(format!("SurfaceFlinger: {}", s.active_layer)).monospace().color(p.text_muted).size(10.5)).truncate());
+                        }
+                    }
                 };
 
+                let ultra_wide = ui.available_width() >= 1240.0;
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    if wide {
+                    if ultra_wide {
+                        ui.scope(|ui| {
+                            ui.spacing_mut().item_spacing.x = 16.0;
+                            ui.columns(3, |cols| {
+                                render_left(&mut cols[0], &latest, &self.core_agg, &self.cpu_cluster_agg);
+                                render_soc_zones(&mut cols[1], &self.gpu_agg, &self.npu_agg, &self.extra_agg);
+                                render_power_and_meta(&mut cols[2], &latest, &self.sensor_agg);
+                            });
+                        });
+                    } else if wide {
                         ui.columns(2, |cols| {
-                            render_left(&mut cols[0], &latest, &self.core_agg);
-                            render_right(&mut cols[1], &latest, &self.gpu_agg, &self.npu_agg, &self.extra_agg, &self.sensor_agg);
+                            render_left(&mut cols[0], &latest, &self.core_agg, &self.cpu_cluster_agg);
+                            render_soc_zones(&mut cols[1], &self.gpu_agg, &self.npu_agg, &self.extra_agg);
+                            cols[1].add_space(16.0);
+                            Self::hairline(p, &mut cols[1]);
+                            cols[1].add_space(12.0);
+                            render_power_and_meta(&mut cols[1], &latest, &self.sensor_agg);
                         });
                     } else {
-                        render_left(ui, &latest, &self.core_agg);
+                        render_left(ui, &latest, &self.core_agg, &self.cpu_cluster_agg);
                         ui.add_space(16.0);
                         Self::hairline(p, ui);
                         ui.add_space(12.0);
-                        render_right(ui, &latest, &self.gpu_agg, &self.npu_agg, &self.extra_agg, &self.sensor_agg);
+                        render_soc_zones(ui, &self.gpu_agg, &self.npu_agg, &self.extra_agg);
+                        ui.add_space(16.0);
+                        Self::hairline(p, ui);
+                        ui.add_space(12.0);
+                        render_power_and_meta(ui, &latest, &self.sensor_agg);
                     }
                 });
             }
@@ -2276,13 +2525,22 @@ impl HyperForgeApp {
 
     fn ui_tweaks(&mut self, ui: &mut egui::Ui) {
         let p = self.pal();
+        let is_hyperos = self.adb.serial.is_none() || self.device_info.is_hyperos;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Tweaks & Gaming").color(p.text_primary).size(21.0).strong());
+            if self.adb.serial.is_some() && !is_hyperos {
+                ui.label(
+                    RichText::new("Universal Android mode (HyperOS-only tweaks skipped)")
+                        .color(p.text_muted)
+                        .size(11.0),
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 for pr in PRESETS.iter().rev() {
                     if ui.add(Self::subtle_button(p, pr.name)).clicked() {
                         for t in TWEAKS {
-                            self.tweak_checked.insert(t.id.to_string(), pr.tweaks.contains(&t.id));
+                            let allowed = !t.hyperos_only || is_hyperos;
+                            self.tweak_checked.insert(t.id.to_string(), allowed && pr.tweaks.contains(&t.id));
                         }
                         self.status_text = format!("Loaded preset '{}'", pr.name);
                     }
@@ -2317,10 +2575,13 @@ impl HyperForgeApp {
                         t.name.to_string()
                     };
                     let mut checked = *self.tweak_checked.get(t.id).unwrap_or(&t.default_enabled);
+                    let enabled_for_oem = !t.hyperos_only || is_hyperos;
                     ui.horizontal_wrapped(|ui| {
-                        if ui.checkbox(&mut checked, RichText::new(label_text).color(p.text_primary).strong().size(13.0)).changed() {
-                            self.tweak_checked.insert(t.id.to_string(), checked);
-                        }
+                        ui.add_enabled_ui(enabled_for_oem, |ui| {
+                            if ui.checkbox(&mut checked, RichText::new(label_text).color(p.text_primary).strong().size(13.0)).changed() {
+                                self.tweak_checked.insert(t.id.to_string(), checked);
+                            }
+                        });
                         if t.id == "refresh_lock" {
                             ui.add_space(8.0);
                             for (lbl, hz) in [("Auto", 0u32), ("60Hz", 60), ("90Hz", 90), ("120Hz", 120), ("144Hz", 144)] {
@@ -2335,6 +2596,9 @@ impl HyperForgeApp {
                                     let _ = self.cfg.save();
                                 }
                             }
+                        }
+                        if t.hyperos_only {
+                            ui.label(RichText::new("HYPEROS").monospace().color(POCO_YELLOW).size(9.5).strong());
                         }
                         if t.experimental {
                             ui.label(RichText::new("EXPERIMENTAL").color(DANGER).size(9.5).strong());
@@ -2452,7 +2716,7 @@ impl HyperForgeApp {
                 let mut steps = Vec::new();
                 for t in TWEAKS {
                     if *self.tweak_checked.get(t.id).unwrap_or(&false) {
-                        steps.extend(build_tweak_commands(t, hz));
+                        steps.extend(build_tweak_commands(t, hz, is_hyperos));
                     }
                 }
                 if !steps.is_empty() {
@@ -2474,8 +2738,8 @@ impl HyperForgeApp {
     fn ui_debloater(&mut self, ui: &mut egui::Ui) {
         let p = self.pal();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("HyperOS Debloater").color(p.text_primary).size(21.0).strong());
-            ui.label(RichText::new("Core & Joyose Protected").color(SUCCESS).size(11.0).strong());
+            ui.label(RichText::new("Package Debloater").color(p.text_primary).size(21.0).strong());
+            ui.label(RichText::new("Core & HyperOS Protected").color(SUCCESS).size(11.0).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add_enabled(!self.busy && self.adb.serial.is_some(), self.accent_button("Scan Installed")).clicked() {
                     self.scan_bloat();
@@ -2515,7 +2779,7 @@ impl HyperForgeApp {
                     .map(|b| b.package.to_string())
                     .collect();
                 if let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("hyperforge_debloat_profile.json")
+                    .set_file_name("uap_debloat_profile.json")
                     .add_filter("JSON", &["json"])
                     .save_file()
                 {
@@ -2690,7 +2954,7 @@ impl HyperForgeApp {
                 if ui.add_enabled(connected, Self::danger_outline_button("Exit Dev Mode (Banking / App Safe)")).clicked() {
                     self.confirm_modal = Some((
                         "Exit Developer Mode".into(),
-                        "Turn off Wireless Debugging, USB Debugging, and Developer Options so banking, e-wallet, government, and anti-cheat apps work normally again?\n\nNote: This disconnects HyperForge. If you used Wireless ADB (TCP/IP 5555), restart your phone once to fully close the port.".into(),
+                        "Turn off Wireless Debugging, USB Debugging, and Developer Options so banking, e-wallet, government, and anti-cheat apps work normally again?\n\nNote: This disconnects UAP. If you used Wireless ADB (TCP/IP 5555), restart your phone once to fully close the port.".into(),
                         ConfirmAction::ExitDevMode,
                     ));
                 }
@@ -2932,11 +3196,11 @@ impl HyperForgeApp {
         let p = self.pal();
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(APP_NAME).color(p.text_primary).size(26.0).strong());
-                ui.label(RichText::new(format!("v{}", APP_VERSION)).monospace().color(self.accent()).strong().size(13.0));
+                ui.label(RichText::new(APP_NAME).color(p.text_primary).size(24.0).strong());
+                ui.label(RichText::new(format!("{} v{}", APP_SHORT, APP_VERSION)).monospace().color(self.accent()).strong().size(13.0));
             });
             ui.label(
-                RichText::new("Universal HyperOS Optimizer, Live Telemetry & Benchmark Suite for Xiaomi, Redmi & POCO")
+                RichText::new("Zero-Root Android Hardware Profiler, Per-Frame FPS Telemetry & HyperOS Optimizer")
                     .color(p.text_secondary)
                     .size(13.0),
             );
@@ -2985,7 +3249,8 @@ impl HyperForgeApp {
                 for (k, v) in [
                     ("Author", APP_AUTHOR),
                     ("Engine", "Native Rust + egui (OpenGL, zero WebView)"),
-                    ("Devices", "Xiaomi, Redmi & POCO (Snapdragon & MediaTek)"),
+                    ("Devices", "Universal Android (Snapdragon, MediaTek, Exynos, Tensor) + HyperOS Module"),
+                    ("Telemetry", "SurfaceFlinger per-frame latency, ThermalHAL/sysfs provenance, battery fuel gauge"),
                     ("Protected", "Joyose, PowerKeeper, FindDevice, XMSF, PackageInstaller"),
                     ("License", "MIT Open-Source"),
                 ] {
@@ -3002,14 +3267,14 @@ impl HyperForgeApp {
             return;
         }
         let p = self.pal();
-        egui::Window::new(format!("Welcome to {} v{}", APP_NAME, APP_VERSION))
+        egui::Window::new(format!("Welcome to {} ({}) v{}", APP_NAME, APP_SHORT, APP_VERSION))
             .collapsible(false)
             .resizable(false)
             .max_width(540.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("Universal HyperOS Optimizer, Telemetry & Benchmark Suite for Xiaomi, Redmi & POCO")
+                    RichText::new("Zero-Root Android Hardware Profiler, Per-Frame Telemetry & HyperOS Optimizer")
                         .color(p.text_secondary)
                         .size(12.0),
                 );
@@ -3020,9 +3285,9 @@ impl HyperForgeApp {
                 ui.label(RichText::new("QUICK SETUP (REQUIRED BEFORE FIRST USE)").color(self.accent()).strong().size(10.5));
                 ui.add_space(6.0);
                 for (step, desc) in [
-                    ("1. Enable Developer Options", "Settings > About phone > tap 'OS version' 7 times until Developer Mode unlocks."),
-                    ("2. Enable USB Debugging (+ Security)", "Additional settings > Developer options > enable 'USB debugging' AND 'USB debugging (Security settings)'."),
-                    ("3. Connect & Authorize", "Plug in via USB and tap 'Allow' on your phone. For unplugged wattage monitoring, use Toolbox > Auto-Connect Wi-Fi (1-Click)."),
+                    ("1. Enable Developer Options", "Settings > About phone > tap 'Build number' (or 'OS version' on HyperOS) 7 times."),
+                    ("2. Enable USB Debugging", "Developer options > enable 'USB debugging' (on HyperOS, also enable 'USB debugging (Security settings)')."),
+                    ("3. Connect & Authorize", "Plug in via USB and tap 'Allow' on your phone. For unplugged battery wattage monitoring, use Toolbox > Auto-Connect Wi-Fi (1-Click)."),
                 ] {
                     ui.label(RichText::new(step).color(p.text_primary).strong().size(12.0));
                     ui.label(RichText::new(desc).color(p.text_secondary).size(11.5));
@@ -3059,7 +3324,7 @@ impl HyperForgeApp {
     }
 }
 
-impl eframe::App for HyperForgeApp {
+impl eframe::App for UapApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.titlebar_applied {
             self.titlebar_applied = apply_windows_titlebar(WINDOW_TITLE, self.cfg.dark_mode);
@@ -3081,7 +3346,7 @@ impl eframe::App for HyperForgeApp {
             .frame(egui::Frame::NONE.fill(p.bg_sidebar).stroke(Stroke::new(1.0_f32, p.border)).inner_margin(egui::Margin::same(14)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(APP_NAME).color(p.text_primary).size(19.0).strong());
+                    ui.label(RichText::new(APP_SHORT).color(p.text_primary).size(20.0).strong());
                     ui.add_space(4.0);
                     egui::Frame::NONE
                         .fill(p.bg_card)
@@ -3092,7 +3357,8 @@ impl eframe::App for HyperForgeApp {
                             ui.label(RichText::new(format!("v{}", APP_VERSION)).monospace().color(p.text_muted).size(10.0));
                         });
                 });
-                ui.add_space(16.0);
+                ui.label(RichText::new("Universal Android Profiler").color(p.text_muted).size(10.5));
+                ui.add_space(14.0);
 
                 let navs = [
                     (NavTab::Dashboard, "Dashboard"),
@@ -3239,8 +3505,12 @@ impl eframe::App for HyperForgeApp {
                         match act {
                             ConfirmAction::RevertAll => {
                                 self.active_preset = None;
+                                let is_hyperos = self.adb.serial.is_none() || self.device_info.is_hyperos;
                                 let mut steps = Vec::new();
                                 for t in TWEAKS {
+                                    if t.hyperos_only && !is_hyperos {
+                                        continue;
+                                    }
                                     for cmd in t.revert_commands {
                                         steps.push((format!("Revert {}", t.name), cmd.iter().map(|s| s.to_string()).collect()));
                                     }
@@ -3250,13 +3520,14 @@ impl eframe::App for HyperForgeApp {
                             ConfirmAction::ApplyPreset(name) => {
                                 self.active_preset = Some(name.clone());
                                 let hz = self.effective_target_hz();
+                                let is_hyperos = self.adb.serial.is_none() || self.device_info.is_hyperos;
                                 if let Some(pr) = PRESETS.iter().find(|x| x.name == name) {
                                     let mut steps = Vec::new();
                                     for t in TWEAKS {
-                                        let on = pr.tweaks.contains(&t.id);
+                                        let on = (!t.hyperos_only || is_hyperos) && pr.tweaks.contains(&t.id);
                                         self.tweak_checked.insert(t.id.to_string(), on);
                                         if on {
-                                            steps.extend(build_tweak_commands(t, hz));
+                                            steps.extend(build_tweak_commands(t, hz, is_hyperos));
                                         }
                                     }
                                     self.run_batch(steps, format!("Preset: {}", name), true);
@@ -3320,6 +3591,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         WINDOW_TITLE,
         options,
-        Box::new(|cc| Ok(Box::new(HyperForgeApp::new(cc)))),
+        Box::new(|cc| Ok(Box::new(UapApp::new(cc)))),
     )
 }

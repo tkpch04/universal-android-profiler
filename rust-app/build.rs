@@ -5,8 +5,8 @@ fn main() {
         if icon.is_file() {
             let mut res = winresource::WindowsResource::new();
             res.set_icon("../assets/icon.ico");
-            res.set("ProductName", "HyperForge");
-            res.set("FileDescription", "HyperForge - Universal HyperOS Optimizer & Real-Time Telemetry Suite");
+            res.set("ProductName", "Universal Android Profiler (UAP)");
+            res.set("FileDescription", "Universal Android Profiler (UAP) - Zero-Root Android Telemetry & Optimizer");
             res.set("LegalCopyright", "Copyright (c) 2026 Timothy Kenneth");
             let _ = res.compile();
         }

@@ -26,6 +26,12 @@ pub struct Palette {
     pub text_secondary: Color32, // #A1A1AA
     pub text_muted: Color32,     // #71717A
     pub plot_bg: Color32,        // #101216
+    pub series_a: Color32,
+    pub series_b: Color32,
+    pub series_c: Color32,
+    pub series_d: Color32,
+    pub series_e: Color32,
+    pub series_f: Color32,
 }
 
 impl Palette {
@@ -41,6 +47,12 @@ impl Palette {
             text_secondary: Color32::from_rgb(161, 161, 170),
             text_muted: Color32::from_rgb(113, 113, 122),
             plot_bg: Color32::from_rgb(16, 18, 22),
+            series_a: SERIES_A,
+            series_b: SERIES_B,
+            series_c: SERIES_C,
+            series_d: SERIES_D,
+            series_e: SERIES_E,
+            series_f: SERIES_F,
         }
     }
 
@@ -56,6 +68,12 @@ impl Palette {
             text_secondary: Color32::from_rgb(82, 82, 91),
             text_muted: Color32::from_rgb(113, 113, 122),
             plot_bg: Color32::from_rgb(244, 244, 246),
+            series_a: Color32::from_rgb(180, 83, 9),   // High-contrast deep amber
+            series_b: Color32::from_rgb(24, 24, 27),   // Charcoal
+            series_c: Color32::from_rgb(51, 65, 85),   // Slate 700
+            series_d: Color32::from_rgb(15, 118, 110), // Deep teal
+            series_e: Color32::from_rgb(100, 116, 139),// Slate 500
+            series_f: Color32::from_rgb(63, 63, 70),   // Zinc 700
         }
     }
 

@@ -1,93 +1,85 @@
-# HyperForge
+# Universal Android Profiler (UAP)
 
-**Universal HyperOS Optimizer & Real-Time Telemetry Suite for Xiaomi, Redmi & POCO**
+**Zero-Root Android Hardware Profiler, Per-Frame FPS Telemetry & HyperOS Optimizer**
 
-[![Built with Rust](https://img.shields.io/badge/Rust-egui%20%2F%20eframe-orange?logo=rust)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6?logo=windows)](https://github.com/tkpch04/hyperforge/releases)
-[![Zero Root](https://img.shields.io/badge/ADB-Zero--Root%20%26%20Reversible-22C55E)](#safety-first-zero-root--100-reversible)
-[![Devices](https://img.shields.io/badge/HyperOS-Snapdragon%20%26%20MediaTek-FACC15)](#key-features)
-[![License: MIT](https://img.shields.io/badge/License-MIT-71717A.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/Rust-Native%20Desktop-orange?logo=rust)](https://www.rust-lang.org/)
+[![Platform](https://img.shields.io/badge/Windows-x64%20Portable-0078D6?logo=windows)](https://github.com/tkpch04/universal-android-profiler/releases)
+[![Zero Root](https://img.shields.io/badge/Android-Zero--Root%20ADB-22C55E?logo=android)](#safety-first-zero-root--100-reversible)
+[![License: MIT](https://img.shields.io/badge/License-MIT-FACC15.svg)](LICENSE)
 
-> Native ~6 MB Windows executable written in Rust + OpenGL. Zero Electron, zero MS Edge WebView2, zero Python runtime, and bundled Google Platform-Tools ADB out of the box.
+Universal Android Profiler (**UAP**) is a lightweight, native Rust (`egui` / `eframe`) desktop utility for real-time Android frame-pacing analysis, hardware telemetry, and non-root system optimization. Built to work across **Snapdragon, MediaTek, Exynos, and Google Tensor** devices with zero APK installation on the phone, plus an auto-detected **HyperOS / MIUI** optimization module for Xiaomi, Redmi, and POCO phones.
 
 ---
 
 ## Visual Showcase
 
-| Dashboard & Profiles | Hardware Sensors (Snapdragon & MediaTek) |
-|---|---|
-| ![HyperForge Dashboard](docs/screenshots/dashboard.png) | ![HyperForge Hardware Sensors](docs/screenshots/sensors.png) |
+> **[View Interactive HTML Benchmark Report Live Demo](https://tkpch04.github.io/universal-android-profiler/demo/report.html)**
+> *(Self-contained offline report with synchronized crosshairs across FPS, CPU/GPU thermals, battery power, and sensor provenance.)*
 
-**[View Interactive HTML Benchmark Report Live Demo (GitHub Pages)](https://tkpch04.github.io/hyperforge/demo/report.html)**  
-*(Offline self-contained benchmark export with Peak / Avg / 1% Low reference lines, synchronized crosshair, and per-core thermal tables.)*
+| Dashboard & Profiles | Hardware Sensors & Provenance |
+| :---: | :---: |
+| ![UAP Dashboard](docs/screenshots/dashboard.png) | ![UAP Hardware Sensors](docs/screenshots/sensors.png) |
+
+---
+
+## Telemetry Engineering & Provenance
+
+Unlike generic overlay counters, UAP separates **hardware-measured values**, **derived metrics**, and **restricted sensors**:
+
+- **True Per-Frame SurfaceFlinger Pacing:** Captures raw individual `actualPresentTime` frame deltas via `dumpsys SurfaceFlinger --latency <layer>` (ignoring HyperOS/SystemUI/GameTurbo overlays). Computes **true per-frame 1% Low, 0.1% Low, P95, and P99 frame times** from the full session frame array rather than tick averages.
+- **Refresh-Rate-Aware Stutter Detection:** Reads the exact panel refresh period from SurfaceFlinger line 0 and combines it with a rolling 3-frame median cadence to separate **Missed Deadlines**, **Stutters (Janks)**, and **Severe Stutters (Big Janks)** accurately at 60Hz, 90Hz, 120Hz, and 144Hz without false positives on 60 FPS games running on 120Hz displays.
+- **Sensor Provenance Badges (`HAL` / `Sysfs` / `Cluster` / `N/A`):**
+  - Prioritizes Android `ThermalHAL` (`dumpsys thermalservice`, live HAL section only) and backfills from `/sys/class/thermal/`.
+  - Covers **Qualcomm Snapdragon**, **MediaTek Dimensity/Helio**, **Samsung Exynos**, and **Google Tensor** thermal zone naming.
+  - Never fabricates fake per-core temperatures from cluster zones, and renders SELinux-restricted sysfs counters (such as KGSL GPU load on non-root Android 16) honestly as `--` instead of `0%`.
+- **Battery Power & Charging State Awareness:** Reads hardware fuel-gauge `ibat`/`vbat` or `/sys/class/power_supply/battery/`, preserves signed current direction, detects USB/AC/Wireless charging via `dumpsys battery`, and clearly flags when external power makes battery current a net flow (use 1-click **Wireless ADB** for true unplugged discharge wattage).
 
 ---
 
 ## Safety First: Zero-Root & 100% Reversible
 
-HyperForge operates strictly in standard Android ADB userspace (`settings put`, `cmd`, `pm`) without touching system partitions:
-
-- **No Root & No Bootloader Unlock Required:** Your bootloader stays locked, OTA updates stay intact, and warranty-sensitive partitions are never modified.
-- **Hard Bootloop & System Protection:** Critical HyperOS packages (`com.xiaomi.joyose`, `com.miui.powerkeeper`, `com.xiaomi.finddevice`, `com.xiaomi.xmsf`, `com.miui.packageinstaller`, `com.miui.home`, `com.miui.securitycenter`) are hard-blocked from removal so Game Turbo, refresh rate switching, and system boot remain safe.
-- **One-Click Full Restore:** Every tweak and user-0 package removal can be undone anytime via **Revert All to Stock** or **Restore Selected**.
-- **Banking & Anti-Cheat Safe Exit:** Sensitive apps (mobile banking, digital wallets, government ID apps, and anti-cheat games) often detect active Developer Options or Wireless ADB. Click **Exit Dev Mode (Safe)** when finished to turn off Wireless Debugging, USB Debugging, and Developer Options in one click. *(If you used Wireless ADB `TCP/IP 5555`, restart your phone once afterward to close the port.)*
+- **No Root & No Bootloader Unlock:** Every read and tweak runs purely in ADB userspace (`settings put`, `pm`, `dumpsys`, `cmd`). No APK or daemon is ever installed on your phone.
+- **OEM Auto-Detection:** Standard Android profiler, sensor, and AOSP tweaks work on any Android device. HyperOS-specific tweaks (`ram_expand_size`, `speed_mode`, `MSA`, `PowerKeeper`) are automatically gated to Xiaomi/Redmi/POCO devices.
+- **Bootloop Guardrails:** Critical packages (`com.xiaomi.joyose`, `com.miui.powerkeeper`, `com.xiaomi.finddevice`, `com.xiaomi.xmsf`, `com.miui.packageinstaller`, `com.android.systemui`) are hard-protected from removal.
+- **1-Click Undo & Banking Safe Exit:** Undo tweaks via **Revert All to Stock**, and turn off Developer Options + USB/Wireless Debugging in one click via **Exit Dev Mode (Safe)** when done so banking, e-wallet, and anti-cheat apps work normally again.
 
 ---
 
 ## Key Features
 
-### Dashboard & One-Click Optimization Profiles
-- Auto-detects connected Xiaomi, Redmi, or POCO model, codename, HyperOS/Android version, SoC, and display panel max refresh rate (`60 / 90 / 120 / 144 Hz`).
-- **4 Universal Profiles:** *Balanced Daily*, *Max Gaming*, *Mid-Range Boost* (eliminates Control Center blur/transparency stutters on Redmi & mid-range devices), and *Battery Focus*.
-- **Notification Fixer:** One-click Doze whitelist for WhatsApp, Telegram, Discord, Gmail, or any package to stop delayed HyperOS notifications.
-- **Advanced & Experimental Controls (Reversible):** Safe PowerKeeper thermal cap cache reset (`pm clear`, keeps Game Turbo intact), Phantom Process Killer bypass, HyperOS Speed Mode + Graphics Driver override, low-latency touch thresholds, and per-game Android Game Mode / render downscaler (`0.65x` - `1.0x`, `60/90/120 FPS`).
-
-### Live Performance Monitor
-- Real-time **SurfaceFlinger FPS** locked to the foreground game surface (automatically filters out HyperOS system overlays like Game Turbo, NotificationShade, and StatusBar).
-- Live **Frame Time (`Avg`, `P95`, `P99`)**, **1% Low**, **0.1% Low**, **Janks (`>33.4ms`)**, **Big Janks (`>50ms`)**, and **FPS/Watt** efficiency.
-- **Pin Baseline:** Snapshot a before-tweak run to track live `+/- FPS`, `+/- C`, and `+/- W` deltas side by side.
-- Live-adjustable sampling intervals (`250ms` to `5s`) and rolling chart windows (`60s` to `600s`).
-
-### Hardware Sensors (Snapdragon & MediaTek)
-- **Vendor-Agnostic Thermal Engine:** Prioritizes `dumpsys thermalservice` (resilient on Android 15/16 SELinux policies) with `/sys/class/thermal/` fallback across both **Qualcomm Snapdragon** (`cpuss`, `gpuss`, `nsphmx/hvx`, `skin-msm`, `ddr`, `mdmss`) and **MediaTek Dimensity/Helio** (`mtktscpu`, `soc_max`, `mtktsgpu`, `mtktsAP`, `mdla/apu`).
-- **Normalized Power Telemetry:** Automatically normalizes discharging current magnitude (`.abs()`) and microampere/milliampere (`uA`/`mA`) & microvolt/millivolt (`uV`/`mV`) units into accurate live **Watts**, **mA**, and **Volts**.
-- **Per-Core CPU0-CPU7** load, live/max clocks, and individual thermal graphs, plus **Memory / ZRAM / Multi-Process Game PSS** breakdown and **Graceful GPU Fallbacks** (never reports fake `0%` when sysfs nodes are restricted).
-- **1-Click Wireless ADB (IPv4 & IPv6):** Pulls your phone's Wi-Fi IP over USB and connects wirelessly so you can measure true unplugged battery wattage.
-
-### Offline Interactive HTML + CSV Benchmark Export
-- Exports a standalone `.html` report (zero external CDN required) alongside raw `.csv` telemetry data.
-- Includes Peak, Average, 1% Low, and 0.1% Low chart reference lines, synchronized hover crosshair across FPS/Thermal/Power charts, FPS stability distribution bar, and per-core / GPU peak summary tables.
+- **Live Monitor:** Real-time FPS, frame time, true per-frame 1% Low, missed deadlines/janks, CPU load, SoC thermals, battery wattage, RAM/Game PSS, and Before-vs-After baseline pinning.
+- **Hardware Sensors:** Per-core CPU0-CPU7 load/clock/temp (or honest cluster zones), GPU/NPU/DDR/Modem/Skin/Battery thermals, live GPU VRAM (`dumpsys gpu`), ZRAM breakdown, Per-Core Graphs, and Thermal Map.
+- **Offline Interactive HTML + CSV Export:** Self-contained dark-mode HTML benchmark report with synchronized crosshairs, peak/avg/1% Low reference lines, sensor provenance table, and raw CSV export.
+- **Tweaks, Profiles & Debloater:** Universal Android tweaks (refresh rate lock, 0.5x animations, blur reduction, App Freezer, Fixed Perf Mode, low-latency touch, per-game `cmd game` scale/FPS override) + HyperOS ad/telemetry debloater with JSON backup/restore.
+- **Toolbox & Wireless ADB:** 1-click auto Wi-Fi IPv4/IPv6 ADB connect, APK sideloader, ART speed-profile compiler, `fstrim`, screenshot capture, and built-in ADB shell.
 
 ---
 
-## Quick Start (For Users)
+## Quick Start (Users)
 
-1. **Download:** Grab the latest `HyperForge-v*-windows-x64.zip` from [GitHub Releases](https://github.com/tkpch04/hyperforge/releases) and extract it anywhere (ADB is already bundled inside `adb/`).
-2. **Enable USB Debugging on your phone:**
-   - Open *Settings > About phone* and tap **OS version** 7 times to unlock Developer Options.
-   - Open *Additional settings > Developer options* and enable **USB debugging** AND **USB debugging (Security settings)**.
-3. **Run `HyperForge.exe`:** Plug in your phone via USB, tap **Allow** on the RSA prompt, and HyperForge connects automatically.
+1. **Download:** Grab `UAP-vX.Y.Z-windows-x64.zip` from the [Releases](https://github.com/tkpch04/universal-android-profiler/releases) page and extract it anywhere (Google Platform-Tools `adb/` is already bundled).
+2. **Enable USB Debugging:** On your phone, go to `Settings > About phone`, tap `Build number` (or `OS version` on HyperOS) 7 times, then enable **USB debugging** in Developer Options *(on HyperOS, also enable **USB debugging (Security settings)**)*.
+3. **Run `UAP.exe`:** Plug in your phone via USB, tap **Allow** on the prompt, and UAP connects automatically. For accurate unplugged wattage profiling, use **Toolbox > Auto-Connect Wi-Fi** and unplug USB.
 
 ---
 
-## Build from Source (For Developers)
+## Build from Source (Developers)
 
-Requirements: [Rust stable toolchain](https://rustup.rs/) (Windows x64).
+Requires [Rust stable](https://rustup.rs/) on Windows:
 
-```bash
-git clone https://github.com/tkpch04/hyperforge.git
-cd hyperforge/rust-app
+```powershell
+git clone https://github.com/tkpch04/universal-android-profiler.git
+cd universal-android-profiler/rust-app
 cargo test
 cargo build --release
 ```
 
-The standalone binary is built at `rust-app/target/release/HyperForge.exe`. Place Google Platform-Tools (`adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll`) in an `adb/` folder next to `HyperForge.exe` (or ensure `adb` is in your system `PATH`).
+The standalone binary is built at `rust-app/target/release/UAP.exe`. Place Google Platform-Tools (`adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll`) in an `adb/` folder next to `UAP.exe` (or have `adb` on your `PATH`).
 
 ---
 
 ## Credits & License
 
-Created by **Timothy Kenneth**.  
-Not affiliated with Xiaomi Corporation.
+Created and maintained by **Timothy Kenneth** ([@tkpch04](https://github.com/tkpch04)).
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the **MIT License**. See [LICENSE](LICENSE) for details.

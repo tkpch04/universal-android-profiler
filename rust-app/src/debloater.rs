@@ -76,7 +76,7 @@ pub struct DebloatProfile {
 
 pub fn export_debloat_profile(device: &str, pkgs: &[String], dest: &Path) -> Result<(), String> {
     let prof = DebloatProfile {
-        tool: "HyperForge v2.0.0".into(),
+        tool: "Universal Android Profiler (UAP) v2.1.0".into(),
         saved_at: chrono::Local::now().to_rfc3339(),
         device: device.into(),
         packages: pkgs.to_vec(),

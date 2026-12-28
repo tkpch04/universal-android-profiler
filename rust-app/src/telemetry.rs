@@ -20,6 +20,86 @@ pub fn thermal_status_name(code: i32) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SensorSource {
+    HalDirect,
+    SysfsDirect,
+    ClusterZone,
+    Calculated,
+    #[default]
+    Unavailable,
+}
+
+impl SensorSource {
+    pub fn tag(&self) -> &'static str {
+        match self {
+            SensorSource::HalDirect => "HAL",
+            SensorSource::SysfsDirect => "Sysfs",
+            SensorSource::ClusterZone => "Cluster",
+            SensorSource::Calculated => "Calc",
+            SensorSource::Unavailable => "N/A",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            SensorSource::HalDirect => "Direct HAL sensor",
+            SensorSource::SysfsDirect => "Direct kernel sysfs",
+            SensorSource::ClusterZone => "Aggregate cluster zone",
+            SensorSource::Calculated => "Derived calculation",
+            SensorSource::Unavailable => "Restricted / unavailable",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChargingState {
+    Discharging,
+    ChargingUsb,
+    ChargingAc,
+    ChargingWireless,
+    NotCharging,
+    Full,
+    #[default]
+    Unknown,
+}
+
+impl ChargingState {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ChargingState::Discharging => "Discharging",
+            ChargingState::ChargingUsb => "Charging (USB)",
+            ChargingState::ChargingAc => "Charging (AC)",
+            ChargingState::ChargingWireless => "Charging (Wireless)",
+            ChargingState::NotCharging => "Not Charging",
+            ChargingState::Full => "Full",
+            ChargingState::Unknown => "Unknown",
+        }
+    }
+
+    pub fn short_tag(&self) -> &'static str {
+        match self {
+            ChargingState::Discharging => "Discharge",
+            ChargingState::ChargingUsb => "USB Net",
+            ChargingState::ChargingAc => "AC Charge",
+            ChargingState::ChargingWireless => "Wireless",
+            ChargingState::NotCharging => "Idle",
+            ChargingState::Full => "Full",
+            ChargingState::Unknown => "Unknown",
+        }
+    }
+
+    pub fn is_external_power(&self) -> bool {
+        matches!(
+            self,
+            ChargingState::ChargingUsb
+                | ChargingState::ChargingAc
+                | ChargingState::ChargingWireless
+                | ChargingState::Full
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CoreMetric {
     pub core_id: usize,
@@ -48,13 +128,18 @@ pub struct PerfSample {
     pub package: String,
     pub fps: f32,
     pub frame_time_ms: f32,
+    pub refresh_period_ms: f32,
+    pub frame_deltas_ms: Vec<f32>,
+    pub missed_frame_count: u32,
     pub jank_count: u32,
     pub big_jank_count: u32,
     pub cpu_pct: f32,
     pub cpu_max_mhz: u32,
     pub cpu_cluster_mhz: String,
     pub cpu_temp_c: Option<f32>,
+    pub cpu_temp_source: SensorSource,
     pub gpu_temp_c: Option<f32>,
+    pub gpu_temp_source: SensorSource,
     pub gpu_util_pct: Option<f32>,
     pub gpu_clock_mhz: Option<u32>,
     pub gpu_vram_mb: Option<f32>,
@@ -62,13 +147,17 @@ pub struct PerfSample {
     pub skin_temp_c: Option<f32>,
     pub power_w: Option<f32>,
     pub current_ma: Option<f32>,
+    pub current_ma_raw: Option<f32>,
     pub voltage_v: Option<f32>,
+    pub power_source: SensorSource,
+    pub charging_state: ChargingState,
     pub battery_level: Option<i32>,
     pub thermal_status: i32,
     pub ram_used_mb: f32,
     pub ram_total_mb: f32,
     pub app_ram_mb: Option<f32>,
     pub cores: Vec<CoreMetric>,
+    pub cpu_cluster_temps: BTreeMap<String, f32>,
     pub gpu_temps: BTreeMap<String, f32>,
     pub npu_temps: BTreeMap<String, f32>,
     pub extra_temps: BTreeMap<String, f32>,
@@ -82,11 +171,14 @@ pub struct SessionSummary {
     pub duration_sec: f64,
     pub package: String,
     pub samples_count: usize,
+    pub total_frames: usize,
+    pub display_refresh_hz: f32,
     pub avg_fps: f32,
     pub min_fps: f32,
     pub max_fps: f32,
     pub low_1pct_fps: f32,
     pub low_01pct_fps: f32,
+    pub per_frame_stats: bool,
     pub fps_stddev: f32,
     pub pct_120: f32,
     pub pct_90: f32,
@@ -95,14 +187,17 @@ pub struct SessionSummary {
     pub avg_frame_time_ms: f32,
     pub p95_frame_time_ms: f32,
     pub p99_frame_time_ms: f32,
+    pub total_missed_frames: u32,
     pub total_janks: u32,
     pub total_big_janks: u32,
     pub avg_cpu_pct: f32,
     pub peak_cpu_pct: f32,
     pub avg_cpu_temp_c: Option<f32>,
     pub peak_cpu_temp_c: Option<f32>,
+    pub cpu_temp_source: SensorSource,
     pub avg_gpu_temp_c: Option<f32>,
     pub peak_gpu_temp_c: Option<f32>,
+    pub gpu_temp_source: SensorSource,
     pub avg_gpu_util_pct: Option<f32>,
     pub peak_gpu_util_pct: Option<f32>,
     pub peak_gpu_clock_mhz: Option<u32>,
@@ -113,6 +208,8 @@ pub struct SessionSummary {
     pub peak_battery_temp_c: Option<f32>,
     pub avg_power_w: Option<f32>,
     pub peak_power_w: Option<f32>,
+    pub power_source: SensorSource,
+    pub charging_detected: bool,
     pub fps_per_watt: Option<f32>,
     pub avg_ram_used_mb: f32,
     pub peak_ram_used_mb: f32,
@@ -201,6 +298,7 @@ pub struct ThermalZoneData {
     pub skin_temp_c: Option<f32>,
     pub battery_temp_c: Option<f32>,
     pub cpu_per_core: HashMap<usize, f32>,
+    pub cpu_cluster_zones: BTreeMap<String, f32>,
     pub gpu_per_zone: BTreeMap<String, f32>,
     pub npu_per_zone: BTreeMap<String, f32>,
     pub extra_temps: BTreeMap<String, f32>,
@@ -214,6 +312,38 @@ fn is_cpu_zone_name(lt: &str) -> bool {
         || lt.starts_with("ts_cpu")
         || lt.contains("big_core")
         || lt.contains("little_core")
+        || lt == "big"
+        || lt == "mid"
+        || lt == "little"
+        || lt.starts_with("big_")
+        || lt.starts_with("mid_")
+        || lt.starts_with("little_")
+        || lt.starts_with("tmu_cpu")
+        || lt.starts_with("cluster")
+}
+
+/// Extracts an explicit CPU core index (0..7) ONLY when the thermal zone name clearly identifies
+/// an individual core (e.g. "cpu0", "cpu-0-0", "cpu7-usr", "cpu_core3"). Never fabricates mappings
+/// for aggregate cluster sensors like "cpuss-0", "mtktscpu", "big", or "soc_max".
+fn extract_explicit_cpu_core_id(lt: &str) -> Option<usize> {
+    if lt.starts_with("cpuss") || lt.contains("mtktscpu") || lt == "soc_max" || lt.starts_with("cluster") {
+        return None;
+    }
+    let rest = lt
+        .strip_prefix("cpu_core")
+        .or_else(|| lt.strip_prefix("cpu-"))
+        .or_else(|| lt.strip_prefix("cpu_"))
+        .or_else(|| lt.strip_prefix("cpu"))?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let cid = digits.parse::<usize>().ok()?;
+    if cid < 8 {
+        Some(cid)
+    } else {
+        None
+    }
 }
 
 fn is_gpu_zone_name(lt: &str) -> bool {
@@ -222,6 +352,9 @@ fn is_gpu_zone_name(lt: &str) -> bool {
         || lt.contains("mtktsgpu")
         || lt.contains("mali")
         || lt.contains("adreno")
+        || lt == "g3d"
+        || lt.starts_with("g3d_")
+        || lt.starts_with("tmu_gpu")
 }
 
 fn is_npu_zone_name(lt: &str) -> bool {
@@ -231,18 +364,23 @@ fn is_npu_zone_name(lt: &str) -> bool {
         || lt.contains("nsphvx")
         || lt.starts_with("mdla")
         || lt.starts_with("apu")
+        || lt.starts_with("tpu")
 }
 
 fn is_skin_zone_name(lt: &str) -> bool {
     lt == "skin"
         || lt.starts_with("skin-")
         || lt.contains("skin-msm")
+        || lt.contains("virtual-skin")
         || lt.contains("mtktsap")
         || lt.contains("mtktsabb")
         || lt.contains("mtktsbts")
         || lt == "ap_ntc"
         || lt.contains("quiet-therm")
+        || lt.contains("quiet_therm")
         || lt.contains("xo-therm")
+        || lt.contains("board_therm")
+        || lt.contains("disp_therm")
         || lt.starts_with("shell_front")
         || lt.starts_with("shell_back")
 }
@@ -251,9 +389,12 @@ fn is_battery_zone_name(lt: &str) -> bool {
     lt == "battery" || lt == "batt" || lt.starts_with("batt-") || lt.starts_with("battery_")
 }
 
-/// Supports BOTH Qualcomm Snapdragon and MediaTek Dimensity/Helio thermal_zone naming conventions.
+/// Supports Qualcomm Snapdragon, MediaTek Dimensity/Helio, Samsung Exynos, and Google Tensor
+/// thermal_zone naming conventions. Never fabricates fake per-core temperatures from cluster zones.
 pub fn parse_thermal_zones(text: &str) -> ThermalZoneData {
     let mut cpu_zones: Vec<(String, f32)> = Vec::new();
+    let mut cpu_per_core: HashMap<usize, f32> = HashMap::new();
+    let mut cpu_cluster_zones: BTreeMap<String, f32> = BTreeMap::new();
     let mut gpu_zones: BTreeMap<String, f32> = BTreeMap::new();
     let mut npu_zones: BTreeMap<String, f32> = BTreeMap::new();
     let mut extra: BTreeMap<String, f32> = BTreeMap::new();
@@ -274,7 +415,19 @@ pub fn parse_thermal_zones(text: &str) -> ThermalZoneData {
         }
         let lt = ztype.trim().to_lowercase();
         if is_cpu_zone_name(&lt) {
-            cpu_zones.push((lt, temp_c));
+            cpu_zones.push((lt.clone(), temp_c));
+            if let Some(cid) = extract_explicit_cpu_core_id(&lt) {
+                cpu_per_core
+                    .entry(cid)
+                    .and_modify(|v| *v = v.max(temp_c))
+                    .or_insert(temp_c);
+            } else {
+                let label = ztype.trim().to_uppercase();
+                cpu_cluster_zones
+                    .entry(label)
+                    .and_modify(|v| *v = v.max(temp_c))
+                    .or_insert(temp_c);
+            }
         } else if is_gpu_zone_name(&lt) {
             if let Some(rest) = lt.strip_prefix("gpu-") {
                 if rest.chars().all(|c| c.is_ascii_digit()) && !rest.is_empty() {
@@ -311,22 +464,13 @@ pub fn parse_thermal_zones(text: &str) -> ThermalZoneData {
         extra.insert("Modem".into(), round1(max_m));
     }
 
-    let mut cpu_per_core = HashMap::new();
-    if !cpu_zones.is_empty() {
-        cpu_zones.sort_by(|a, b| a.0.cmp(&b.0));
-        let n = cpu_zones.len();
-        for core_i in 0..8 {
-            let pick = (core_i * n / 8).min(n - 1);
-            cpu_per_core.insert(core_i, cpu_zones[pick].1);
-        }
-    }
-
     ThermalZoneData {
         cpu_temp_c: cpu_zones.iter().map(|(_, v)| *v).reduce(f32::max).map(round1),
         gpu_temp_c: gpu_zones.values().copied().reduce(f32::max).map(round1),
         skin_temp_c: skin_fallback,
         battery_temp_c: batt_fallback,
         cpu_per_core,
+        cpu_cluster_zones,
         gpu_per_zone: gpu_zones,
         npu_per_zone: npu_zones,
         extra_temps: extra,
@@ -338,6 +482,7 @@ pub struct ThermalServiceData {
     pub cpu_temp_c: Option<f32>,
     pub gpu_temp_c: Option<f32>,
     pub cpu_per_core: HashMap<usize, f32>,
+    pub cpu_cluster_zones: BTreeMap<String, f32>,
     pub gpu_per_zone: BTreeMap<String, f32>,
     pub npu_per_zone: BTreeMap<String, f32>,
     pub extra_temps: BTreeMap<String, f32>,
@@ -345,29 +490,35 @@ pub struct ThermalServiceData {
     pub skin_temp_c: Option<f32>,
     pub power_w: Option<f32>,
     pub current_ma: Option<f32>,
+    pub current_ma_raw: Option<f32>,
     pub voltage_v: Option<f32>,
     pub thermal_status: i32,
 }
 
-/// Normalizes battery current & voltage across Snapdragon/MediaTek sysfs and thermalservice conventions.
-/// - Current: always uses `.abs()`; values > 10_000.0 are treated as uA and divided by 1000.0 to get mA.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NormalizedPower {
+    pub current_ma: Option<f32>,
+    pub current_ma_raw: Option<f32>,
+    pub voltage_v: Option<f32>,
+    pub power_w: Option<f32>,
+}
+
+/// Normalizes battery current & voltage across Snapdragon/MediaTek/Exynos/Tensor conventions.
+/// Preserves signed `current_ma_raw` (for direction inspection) alongside magnitude `current_ma`.
+/// - Current: values with |c| > 10_000.0 are treated as uA and divided by 1000.0 to get mA.
 /// - Voltage: > 100_000.0 -> uV (/ 1e6), > 100.0 -> mV (/ 1e3), else already V.
-/// - Power: W = (mA / 1000.0) * V.
+/// - Power: W = (|mA| / 1000.0) * V.
 pub fn normalize_battery_power(
     raw_current: Option<f32>,
     raw_voltage: Option<f32>,
-) -> (Option<f32>, Option<f32>, Option<f32>) {
-    let current_ma = raw_current.and_then(|c| {
-        if !c.is_finite() {
-            return None;
+) -> NormalizedPower {
+    let (current_ma, current_ma_raw) = match raw_current {
+        Some(c) if c.is_finite() && c != 0.0 => {
+            let signed_ma = if c.abs() > 10_000.0 { c / 1000.0 } else { c };
+            (Some(round1(signed_ma.abs())), Some(round1(signed_ma)))
         }
-        let mag = c.abs();
-        if mag == 0.0 {
-            return None;
-        }
-        let ma = if mag > 10_000.0 { mag / 1000.0 } else { mag };
-        Some(round1(ma))
-    });
+        _ => (None, None),
+    };
 
     let voltage_v = raw_voltage.and_then(|v| {
         if !v.is_finite() || v <= 0.0 {
@@ -392,10 +543,15 @@ pub fn normalize_battery_power(
         _ => None,
     };
 
-    (current_ma, voltage_v, power_w)
+    NormalizedPower {
+        current_ma,
+        current_ma_raw,
+        voltage_v,
+        power_w,
+    }
 }
 
-pub fn parse_sysfs_power(text: &str) -> (Option<f32>, Option<f32>, Option<f32>) {
+pub fn parse_sysfs_power(text: &str) -> NormalizedPower {
     let mut raw_cur: Option<f32> = None;
     let mut raw_volt: Option<f32> = None;
     for line in text.lines() {
@@ -512,6 +668,7 @@ pub fn parse_thermalservice(text: &str) -> ThermalServiceData {
             in_live_hal = true;
             saw_cooling_section = false;
             data.cpu_per_core.clear();
+            data.cpu_cluster_zones.clear();
             data.gpu_per_zone.clear();
             data.npu_per_zone.clear();
             data.extra_temps.clear();
@@ -562,11 +719,14 @@ pub fn parse_thermalservice(text: &str) -> ThermalServiceData {
 
                 if is_cpu_zone_name(&ln) {
                     cpu_max_any = Some(cpu_max_any.map_or(temp_c, |m| m.max(temp_c)));
-                    let digits: String = ln.chars().filter(|c| c.is_ascii_digit()).collect();
-                    if let Ok(cid) = digits.parse::<usize>() {
-                        if cid < 8 {
-                            data.cpu_per_core.insert(cid, temp_c);
-                        }
+                    if let Some(cid) = extract_explicit_cpu_core_id(&ln) {
+                        data.cpu_per_core.insert(cid, temp_c);
+                    } else {
+                        let label = n.to_uppercase();
+                        data.cpu_cluster_zones
+                            .entry(label)
+                            .and_modify(|v| *v = v.max(temp_c))
+                            .or_insert(temp_c);
                     }
                 } else if is_gpu_zone_name(&ln) {
                     data.gpu_per_zone.insert(n.to_uppercase(), temp_c);
@@ -599,19 +759,20 @@ pub fn parse_thermalservice(text: &str) -> ThermalServiceData {
         .or(cpu_max_any);
     data.gpu_temp_c = data.gpu_per_zone.values().copied().reduce(f32::max);
 
-    // thermalservice `ibat` is usually reported in Amperes (e.g. 0.45A), occasionally mA or uA.
-    let ibat_ma_or_ua = ibat_raw.map(|raw| {
-        let mag = raw.abs();
-        if mag > 0.0 && mag < 25.0 {
-            mag * 1000.0
+    // thermalservice `ibat` is usually reported in Amperes (e.g. -0.45A or 0.45A), occasionally mA or uA.
+    // Preserve sign when scaling A -> mA so direction is not lost.
+    let ibat_signed_ma_or_ua = ibat_raw.map(|raw| {
+        if raw.abs() > 0.0 && raw.abs() < 25.0 {
+            raw * 1000.0
         } else {
-            mag
+            raw
         }
     });
-    let (c_ma, v_v, p_w) = normalize_battery_power(ibat_ma_or_ua, vbat_v);
-    data.current_ma = c_ma;
-    data.voltage_v = v_v;
-    data.power_w = p_w;
+    let np = normalize_battery_power(ibat_signed_ma_or_ua, vbat_v);
+    data.current_ma = np.current_ma;
+    data.current_ma_raw = np.current_ma_raw;
+    data.voltage_v = np.voltage_v;
+    data.power_w = np.power_w;
     data
 }
 
@@ -740,14 +901,55 @@ pub fn parse_multiproc_meminfo(text: &str, pkg: &str) -> Option<f32> {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct FrameLatencyStats {
+    pub fps: f32,
+    pub avg_frame_time_ms: f32,
+    pub refresh_period_ms: f32,
+    pub frame_deltas_ms: Vec<f32>,
+    pub missed_frame_count: u32,
+    pub jank_count: u32,
+    pub big_jank_count: u32,
+    pub newest_present_ns: u64,
+}
+
+fn median_of_slice(vals: &[f64]) -> f64 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    let mut tmp: Vec<f64> = vals.to_vec();
+    tmp.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    tmp[tmp.len() / 2]
+}
+
+/// Parses `dumpsys SurfaceFlinger --latency <layer>` returning:
+/// - Raw individual frame deltas (`frame_deltas_ms`) for true per-frame 1% Low / P99 computation.
+/// - Display refresh period from line 0 (`refresh_period_ms`).
+/// - Refresh-rate-aware + local-cadence-aware 3-tier frame pacing classification:
+///   * Missed Deadline: `ft > max(refresh_ms, prev3_median) * 1.5` (catches 120Hz dropped VSync without falsely flagging locked 60fps on 120Hz)
+///   * Stutter (Jank): `ft > max(refresh_ms, prev3_median) * 2.0` (catches 20ms frame at 120fps, 33.4ms at 60fps)
+///   * Severe Stutter (Big Jank): `ft > max(refresh_ms, prev3_median) * 3.0` OR `ft > 50.0ms`
 pub fn parse_surfaceflinger_latency(
     text: &str,
     last_present_ns: u64,
-) -> (f32, f32, u32, u32, u64) {
+    prev_tail_deltas: &[f32],
+) -> FrameLatencyStats {
     let lines: Vec<&str> = text.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
     if lines.len() < 2 {
-        return (0.0, 0.0, 0, 0, last_present_ns);
+        return FrameLatencyStats {
+            newest_present_ns: last_present_ns,
+            ..Default::default()
+        };
     }
+
+    // Line 0 is the display refresh period in nanoseconds (e.g. 8333333 for 120Hz, 16666666 for 60Hz)
+    let refresh_period_ms = lines[0]
+        .split_whitespace()
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&ns| (3_000_000..=50_000_000).contains(&ns))
+        .map(|ns| ns as f64 / NS_PER_MS)
+        .unwrap_or(16.667);
 
     let mut ts: Vec<u64> = Vec::new();
     for line in &lines[1..] {
@@ -762,7 +964,11 @@ pub fn parse_surfaceflinger_latency(
         }
     }
     if ts.is_empty() {
-        return (0.0, 0.0, 0, 0, last_present_ns);
+        return FrameLatencyStats {
+            refresh_period_ms: round2(refresh_period_ms as f32),
+            newest_present_ns: last_present_ns,
+            ..Default::default()
+        };
     }
     ts.sort_unstable();
     let newest = *ts.last().unwrap();
@@ -770,7 +976,11 @@ pub fn parse_surfaceflinger_latency(
     let series: Vec<u64> = if last_present_ns > 0 {
         let new_frames: Vec<u64> = ts.iter().copied().filter(|&t| t > last_present_ns).collect();
         if new_frames.is_empty() {
-            return (0.0, 0.0, 0, 0, newest);
+            return FrameLatencyStats {
+                refresh_period_ms: round2(refresh_period_ms as f32),
+                newest_present_ns: newest,
+                ..Default::default()
+            };
         }
         if let Some(&anchor) = ts.iter().rev().find(|&&t| t <= last_present_ns) {
             let mut s = Vec::with_capacity(new_frames.len() + 1);
@@ -791,7 +1001,11 @@ pub fn parse_surfaceflinger_latency(
     };
 
     if series.len() < 2 {
-        return (0.0, 0.0, 0, 0, newest);
+        return FrameLatencyStats {
+            refresh_period_ms: round2(refresh_period_ms as f32),
+            newest_present_ns: newest,
+            ..Default::default()
+        };
     }
 
     let mut active_deltas: Vec<f64> = Vec::new();
@@ -802,27 +1016,91 @@ pub fn parse_surfaceflinger_latency(
         }
     }
     if active_deltas.is_empty() {
-        return (0.0, 0.0, 0, 0, newest);
+        return FrameLatencyStats {
+            refresh_period_ms: round2(refresh_period_ms as f32),
+            newest_present_ns: newest,
+            ..Default::default()
+        };
     }
 
     let span_sec = (series.last().unwrap().saturating_sub(series[0])) as f64 / NS_PER_SEC;
     let fps = if span_sec > 0.05 {
-        round1(((series.len() - 1) as f64 / span_sec).min(165.0) as f32)
+        round1(((series.len() - 1) as f64 / span_sec).min(240.0) as f32)
     } else {
         0.0
     };
     let avg_ft = round2((active_deltas.iter().sum::<f64>() / active_deltas.len() as f64) as f32);
-    let janks = active_deltas.iter().filter(|&&d| d > 33.4).count() as u32;
-    let big_janks = active_deltas.iter().filter(|&&d| d > 50.0).count() as u32;
-    (fps, avg_ft, janks, big_janks, newest)
+
+    // Build rolling 3-frame median baseline seeded from previous tick's tail deltas
+    let mut history: Vec<f64> = prev_tail_deltas
+        .iter()
+        .rev()
+        .take(3)
+        .rev()
+        .map(|&v| v as f64)
+        .collect();
+    if history.is_empty() {
+        let tick_med = median_of_slice(&active_deltas).clamp(refresh_period_ms, 50.0);
+        history.push(tick_med);
+    }
+
+    let mut missed: u32 = 0;
+    let mut janks: u32 = 0;
+    let mut big_janks: u32 = 0;
+    for &d in &active_deltas {
+        let prev_med = median_of_slice(&history[history.len().saturating_sub(3)..]);
+        let cadence = prev_med.max(refresh_period_ms).clamp(refresh_period_ms, 50.0);
+        if d > cadence * 3.0 || d > 50.0 {
+            big_janks += 1;
+            janks += 1;
+            missed += 1;
+        } else if d > cadence * 2.0 {
+            janks += 1;
+            missed += 1;
+        } else if d > cadence * 1.5 {
+            missed += 1;
+        }
+        history.push(d);
+    }
+
+    FrameLatencyStats {
+        fps,
+        avg_frame_time_ms: avg_ft,
+        refresh_period_ms: round2(refresh_period_ms as f32),
+        frame_deltas_ms: active_deltas.into_iter().map(|d| round2(d as f32)).collect(),
+        missed_frame_count: missed,
+        jank_count: janks,
+        big_jank_count: big_janks,
+        newest_present_ns: newest,
+    }
 }
 
 pub fn compute_summary(samples: &[PerfSample]) -> SessionSummary {
     if samples.is_empty() {
         return SessionSummary::default();
     }
+
+    // Collect all individual raw frame deltas across the session for true per-frame 1% Low / 0.1% Low / P95 / P99
+    let mut raw_frames: Vec<f32> = Vec::new();
+    for s in samples {
+        for &d in &s.frame_deltas_ms {
+            if d > 0.5 && d < 500.0 {
+                raw_frames.push(d);
+            }
+        }
+    }
+    let total_frames = raw_frames.len();
+    let per_frame_stats = total_frames >= 5;
+
+    let display_refresh_hz = samples
+        .iter()
+        .rev()
+        .find(|s| s.refresh_period_ms > 2.0)
+        .map(|s| round1(1000.0 / s.refresh_period_ms))
+        .unwrap_or(0.0);
+
     let fps_vals: Vec<f32> = samples.iter().map(|s| s.fps).filter(|&f| f > 0.0).collect();
-    let (avg_fps, min_fps, max_fps, low_1pct, low_01pct, stddev, pct_120, pct_90, pct_60, pct_low) =
+    let (avg_fps, min_fps, max_fps, fallback_low1, fallback_low01, stddev, pct_120, pct_90, pct_60, pct_low) =
         if !fps_vals.is_empty() {
             let n = fps_vals.len();
             let mut sorted = fps_vals.clone();
@@ -842,15 +1120,37 @@ pub fn compute_summary(samples: &[PerfSample]) -> SessionSummary {
             (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
         };
 
-    let mut ft_vals: Vec<f32> = samples.iter().map(|s| s.frame_time_ms).filter(|&x| x > 0.0).collect();
-    ft_vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let avg_ft = if ft_vals.is_empty() {
-        0.0
+    // True per-frame 1% Low, 0.1% Low, Avg FT, P95, P99 (CapFrameX / PresentMon definition:
+    // 1% Low FPS = 1000 / mean(slowest 1% individual frame times)).
+    let (low_1pct, low_01pct, avg_ft, p95_ft, p99_ft) = if per_frame_stats {
+        raw_frames.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let n = raw_frames.len();
+        let mean_ft = raw_frames.iter().map(|&x| x as f64).sum::<f64>() / n as f64;
+        let low1_cnt = ((n as f64 * 0.01).ceil() as usize).max(1).min(n);
+        let low01_cnt = ((n as f64 * 0.001).ceil() as usize).max(1).min(n);
+        let worst1_mean = raw_frames[n - low1_cnt..].iter().map(|&x| x as f64).sum::<f64>() / low1_cnt as f64;
+        let worst01_mean = raw_frames[n - low01_cnt..].iter().map(|&x| x as f64).sum::<f64>() / low01_cnt as f64;
+        let l1 = if worst1_mean > 0.0 { round1((1000.0 / worst1_mean) as f32) } else { 0.0 };
+        let l01 = if worst01_mean > 0.0 { round1((1000.0 / worst01_mean) as f32) } else { 0.0 };
+        let p95 = round2(percentile_sorted(&raw_frames, 0.95));
+        let p99 = round2(percentile_sorted(&raw_frames, 0.99));
+        (l1, l01, round2(mean_ft as f32), p95, p99)
     } else {
-        round2(ft_vals.iter().sum::<f32>() / ft_vals.len() as f32)
+        let mut ft_vals: Vec<f32> = samples.iter().map(|s| s.frame_time_ms).filter(|&x| x > 0.0).collect();
+        ft_vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let aft = if ft_vals.is_empty() {
+            0.0
+        } else {
+            round2(ft_vals.iter().sum::<f32>() / ft_vals.len() as f32)
+        };
+        (
+            fallback_low1,
+            fallback_low01,
+            aft,
+            round2(percentile_sorted(&ft_vals, 0.95)),
+            round2(percentile_sorted(&ft_vals, 0.99)),
+        )
     };
-    let p95_ft = round2(percentile_sorted(&ft_vals, 0.95));
-    let p99_ft = round2(percentile_sorted(&ft_vals, 0.99));
 
     let powers: Vec<f32> = samples.iter().filter_map(|s| s.power_w).collect();
     let avg_power = if powers.is_empty() {
@@ -858,6 +1158,7 @@ pub fn compute_summary(samples: &[PerfSample]) -> SessionSummary {
     } else {
         Some(round2(powers.iter().sum::<f32>() / powers.len() as f32))
     };
+    let charging_detected = samples.iter().any(|s| s.charging_state.is_external_power());
     let fps_per_watt = match (avg_fps > 0.0, avg_power) {
         (true, Some(w)) if w > 0.05 => Some(round1(avg_fps / w)),
         _ => None,
@@ -870,6 +1171,25 @@ pub fn compute_summary(samples: &[PerfSample]) -> SessionSummary {
     let peak_gpu_vram_mb = samples.iter().filter_map(|s| s.gpu_vram_mb).reduce(f32::max);
     let skin_temps: Vec<f32> = samples.iter().filter_map(|s| s.skin_temp_c).collect();
     let batt_temps: Vec<f32> = samples.iter().filter_map(|s| s.battery_temp_c).collect();
+
+    let cpu_temp_source = samples
+        .iter()
+        .rev()
+        .find(|s| s.cpu_temp_source != SensorSource::Unavailable)
+        .map(|s| s.cpu_temp_source)
+        .unwrap_or(SensorSource::Unavailable);
+    let gpu_temp_source = samples
+        .iter()
+        .rev()
+        .find(|s| s.gpu_temp_source != SensorSource::Unavailable)
+        .map(|s| s.gpu_temp_source)
+        .unwrap_or(SensorSource::Unavailable);
+    let power_source = samples
+        .iter()
+        .rev()
+        .find(|s| s.power_source != SensorSource::Unavailable)
+        .map(|s| s.power_source)
+        .unwrap_or(SensorSource::Unavailable);
 
     let mut pkg_counts: HashMap<&str, usize> = HashMap::new();
     for s in samples {
@@ -887,11 +1207,14 @@ pub fn compute_summary(samples: &[PerfSample]) -> SessionSummary {
         duration_sec: ((samples.last().unwrap().timestamp - samples[0].timestamp) * 10.0).round() / 10.0,
         package: top_pkg,
         samples_count: samples.len(),
+        total_frames,
+        display_refresh_hz,
         avg_fps,
         min_fps,
         max_fps,
         low_1pct_fps: low_1pct,
         low_01pct_fps: low_01pct,
+        per_frame_stats,
         fps_stddev: stddev,
         pct_120,
         pct_90,
@@ -900,14 +1223,17 @@ pub fn compute_summary(samples: &[PerfSample]) -> SessionSummary {
         avg_frame_time_ms: avg_ft,
         p95_frame_time_ms: p95_ft,
         p99_frame_time_ms: p99_ft,
+        total_missed_frames: samples.iter().map(|s| s.missed_frame_count).sum(),
         total_janks: samples.iter().map(|s| s.jank_count).sum(),
         total_big_janks: samples.iter().map(|s| s.big_jank_count).sum(),
         avg_cpu_pct: round1(samples.iter().map(|s| s.cpu_pct).sum::<f32>() / samples.len() as f32),
         peak_cpu_pct: round1(samples.iter().map(|s| s.cpu_pct).fold(0.0f32, f32::max)),
         avg_cpu_temp_c: avg_opt(&cpu_temps),
         peak_cpu_temp_c: cpu_temps.into_iter().reduce(f32::max),
+        cpu_temp_source,
         avg_gpu_temp_c: avg_opt(&gpu_temps),
         peak_gpu_temp_c: gpu_temps.into_iter().reduce(f32::max),
+        gpu_temp_source,
         avg_gpu_util_pct: avg_opt(&gpu_utils),
         peak_gpu_util_pct: gpu_utils.into_iter().reduce(f32::max),
         peak_gpu_clock_mhz,
@@ -918,10 +1244,67 @@ pub fn compute_summary(samples: &[PerfSample]) -> SessionSummary {
         peak_battery_temp_c: batt_temps.into_iter().reduce(f32::max),
         avg_power_w: avg_power,
         peak_power_w: powers.into_iter().reduce(f32::max),
+        power_source,
+        charging_detected,
         fps_per_watt,
         avg_ram_used_mb: round1(samples.iter().map(|s| s.ram_used_mb).sum::<f32>() / samples.len() as f32),
         peak_ram_used_mb: round1(samples.iter().map(|s| s.ram_used_mb).fold(0.0f32, f32::max)),
         peak_app_ram_mb: samples.iter().filter_map(|s| s.app_ram_mb).reduce(f32::max),
+    }
+}
+
+pub fn parse_battery_charging_state(batt_section: &str) -> ChargingState {
+    let mut ac = false;
+    let mut usb = false;
+    let mut wireless = false;
+    let mut status_code = "";
+    for line in batt_section.lines() {
+        let Some((k, v)) = line.split_once(':') else { continue };
+        let val = v.trim();
+        match k.trim() {
+            "AC powered" => ac = val.eq_ignore_ascii_case("true"),
+            "USB powered" => usb = val.eq_ignore_ascii_case("true"),
+            "Wireless powered" => wireless = val.eq_ignore_ascii_case("true"),
+            "status" => status_code = val,
+            _ => {}
+        }
+    }
+    match status_code {
+        "5" => ChargingState::Full,
+        "2" => {
+            if ac {
+                ChargingState::ChargingAc
+            } else if usb {
+                ChargingState::ChargingUsb
+            } else if wireless {
+                ChargingState::ChargingWireless
+            } else {
+                ChargingState::ChargingUsb
+            }
+        }
+        "3" => ChargingState::Discharging,
+        "4" => {
+            if ac {
+                ChargingState::ChargingAc
+            } else if usb {
+                ChargingState::ChargingUsb
+            } else if wireless {
+                ChargingState::ChargingWireless
+            } else {
+                ChargingState::NotCharging
+            }
+        }
+        _ => {
+            if ac {
+                ChargingState::ChargingAc
+            } else if usb {
+                ChargingState::ChargingUsb
+            } else if wireless {
+                ChargingState::ChargingWireless
+            } else {
+                ChargingState::Unknown
+            }
+        }
     }
 }
 
@@ -932,6 +1315,7 @@ pub struct TelemetryMonitor {
     tz_type_map: HashMap<String, String>,
     gpu_model: String,
     last_sf_ns: u64,
+    prev_frame_deltas: Vec<f32>,
     cached_layer: Option<String>,
     cached_layer_pkg: String,
     tick_count: u64,
@@ -942,6 +1326,7 @@ pub struct TelemetryMonitor {
     last_batt_level: Option<i32>,
     last_batt_temp: Option<f32>,
     last_batt_volt: Option<f32>,
+    last_charging_state: ChargingState,
     last_gpu_vram_mb: Option<f32>,
     last_fg_pkg: String,
 }
@@ -955,6 +1340,7 @@ impl TelemetryMonitor {
             tz_type_map: HashMap::new(),
             gpu_model: String::new(),
             last_sf_ns: 0,
+            prev_frame_deltas: Vec::new(),
             cached_layer: None,
             cached_layer_pkg: String::new(),
             tick_count: 0,
@@ -965,6 +1351,7 @@ impl TelemetryMonitor {
             last_batt_level: None,
             last_batt_temp: None,
             last_batt_volt: None,
+            last_charging_state: ChargingState::Unknown,
             last_gpu_vram_mb: None,
             last_fg_pkg: "unknown".into(),
         }
@@ -1109,7 +1496,7 @@ impl TelemetryMonitor {
         );
         if refresh_meta {
             batch.push_str(
-                "; echo '===BATT==='; dumpsys battery 2>/dev/null | grep -E 'level:|temperature:|voltage:'; \
+                "; echo '===BATT==='; dumpsys battery 2>/dev/null | grep -E 'AC powered:|USB powered:|Wireless powered:|status:|level:|temperature:|voltage:'; \
                 echo '===GPUV==='; dumpsys gpu 2>/dev/null | grep -m1 'Global total:'; \
                 echo '===FG==='; dumpsys window displays 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 4",
             );
@@ -1203,8 +1590,7 @@ impl TelemetryMonitor {
         }
         let tz = parse_thermal_zones(&mapped_tz);
         let therm = parse_thermalservice(sections.get("THERM").map(|s| s.as_str()).unwrap_or(""));
-        let (sysfs_ma, sysfs_v, sysfs_w) =
-            parse_sysfs_power(sections.get("PWR").map(|s| s.as_str()).unwrap_or(""));
+        let sysfs_pwr = parse_sysfs_power(sections.get("PWR").map(|s| s.as_str()).unwrap_or(""));
         let gpu_util_pct = parse_gpu_utilization(sections.get("GPUU").map(|s| s.as_str()).unwrap_or(""));
         let gpu_clock_mhz = parse_gpu_clock_mhz(sections.get("GPUC").map(|s| s.as_str()).unwrap_or(""));
         if let Some(gpuv_sec) = sections.get("GPUV") {
@@ -1214,12 +1600,36 @@ impl TelemetryMonitor {
         }
 
         // Prioritize `dumpsys thermalservice` (Android 15/16 SELinux-resilient) and backfill missing zones from `/sys/class/thermal/`.
+        // Track exact provenance so the UI & report never misrepresent cluster/sysfs readings as direct per-core HAL readings.
+        let hal_has_cores = !therm.cpu_per_core.is_empty();
+        let sysfs_has_cores = !tz.cpu_per_core.is_empty();
         let cpu_temp_c = therm.cpu_temp_c.or(tz.cpu_temp_c);
+        let cpu_temp_source = if hal_has_cores {
+            SensorSource::HalDirect
+        } else if sysfs_has_cores {
+            SensorSource::SysfsDirect
+        } else if therm.cpu_temp_c.is_some() || tz.cpu_temp_c.is_some() {
+            SensorSource::ClusterZone
+        } else {
+            SensorSource::Unavailable
+        };
+
         let gpu_temp_c = therm.gpu_temp_c.or(tz.gpu_temp_c);
+        let gpu_temp_source = if therm.gpu_temp_c.is_some() {
+            SensorSource::HalDirect
+        } else if tz.gpu_temp_c.is_some() {
+            SensorSource::SysfsDirect
+        } else {
+            SensorSource::Unavailable
+        };
 
         let mut core_temps = therm.cpu_per_core;
         for (cid, t) in tz.cpu_per_core {
             core_temps.entry(cid).or_insert(t);
+        }
+        let mut cpu_cluster_temps = therm.cpu_cluster_zones;
+        for (k, v) in tz.cpu_cluster_zones {
+            cpu_cluster_temps.entry(k).or_insert(v);
         }
         let mut gpu_temps = therm.gpu_per_zone;
         for (k, v) in tz.gpu_per_zone {
@@ -1245,6 +1655,10 @@ impl TelemetryMonitor {
             .collect();
 
         if let Some(batt_sec) = sections.get("BATT") {
+            let cs = parse_battery_charging_state(batt_sec);
+            if cs != ChargingState::Unknown {
+                self.last_charging_state = cs;
+            }
             for line in batt_sec.lines() {
                 if let Some((k, v)) = line.split_once(':') {
                     match k.trim() {
@@ -1271,6 +1685,7 @@ impl TelemetryMonitor {
         let batt_level = self.last_batt_level;
         let batt_temp_live = self.last_batt_temp;
         let batt_volt_live = self.last_batt_volt;
+        let charging_state = self.last_charging_state;
 
         if let Some(fg_sec) = sections.get("FG") {
             let parsed_fg = parse_focused_package(fg_sec);
@@ -1283,10 +1698,7 @@ impl TelemetryMonitor {
             _ => self.last_fg_pkg.clone(),
         };
 
-        let mut fps = 0.0f32;
-        let mut ft_ms = 0.0f32;
-        let mut janks = 0u32;
-        let mut big_janks = 0u32;
+        let mut sf_stats = FrameLatencyStats::default();
         let layer_stale = self
             .last_layer_poll
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(4));
@@ -1294,12 +1706,13 @@ impl TelemetryMonitor {
             pkg != "unknown" && (pkg != self.cached_layer_pkg || self.cached_layer.is_none() || layer_stale);
         if let Some(sf_out) = sections.get("SF") {
             if pkg == self.cached_layer_pkg {
-                let (f, ft, j, bj, newest) = parse_surfaceflinger_latency(sf_out, self.last_sf_ns);
-                self.last_sf_ns = newest;
-                fps = f;
-                ft_ms = ft;
-                janks = j;
-                big_janks = bj;
+                let parsed = parse_surfaceflinger_latency(sf_out, self.last_sf_ns, &self.prev_frame_deltas);
+                self.last_sf_ns = parsed.newest_present_ns;
+                if !parsed.frame_deltas_ms.is_empty() {
+                    let tail_start = parsed.frame_deltas_ms.len().saturating_sub(3);
+                    self.prev_frame_deltas = parsed.frame_deltas_ms[tail_start..].to_vec();
+                }
+                sf_stats = parsed;
             } else {
                 need_layer_refresh = true;
             }
@@ -1309,20 +1722,26 @@ impl TelemetryMonitor {
             self.cached_layer = Self::find_best_layer(adb, &pkg);
             if pkg != self.cached_layer_pkg {
                 self.last_sf_ns = 0;
+                self.prev_frame_deltas.clear();
             }
             self.cached_layer_pkg = pkg.clone();
-            if fps == 0.0 {
+            if sf_stats.fps == 0.0 {
                 if let Some(ref layer) = self.cached_layer {
                     let quoted = format!("'{}'", layer.replace('\'', "'\\''"));
                     let sf_cmd = format!("dumpsys SurfaceFlinger --latency {}", quoted);
                     let sf_res = adb.shell(&[&sf_cmd]);
                     if sf_res.ok {
-                        let (f, ft, j, bj, newest) = parse_surfaceflinger_latency(&sf_res.stdout, self.last_sf_ns);
-                        self.last_sf_ns = newest;
-                        fps = f;
-                        ft_ms = ft;
-                        janks = j;
-                        big_janks = bj;
+                        let parsed = parse_surfaceflinger_latency(
+                            &sf_res.stdout,
+                            self.last_sf_ns,
+                            &self.prev_frame_deltas,
+                        );
+                        self.last_sf_ns = parsed.newest_present_ns;
+                        if !parsed.frame_deltas_ms.is_empty() {
+                            let tail_start = parsed.frame_deltas_ms.len().saturating_sub(3);
+                            self.prev_frame_deltas = parsed.frame_deltas_ms[tail_start..].to_vec();
+                        }
+                        sf_stats = parsed;
                     }
                 }
             }
@@ -1357,11 +1776,21 @@ impl TelemetryMonitor {
             }
         }
 
-        let current_ma = therm.current_ma.or(sysfs_ma);
-        let voltage_v = therm.voltage_v.or(sysfs_v).or(batt_volt_live);
+        let current_ma = therm.current_ma.or(sysfs_pwr.current_ma);
+        let current_ma_raw = therm.current_ma_raw.or(sysfs_pwr.current_ma_raw);
+        let voltage_v = therm.voltage_v.or(sysfs_pwr.voltage_v).or(batt_volt_live);
+        let power_source = if therm.power_w.is_some() {
+            SensorSource::HalDirect
+        } else if sysfs_pwr.power_w.is_some() {
+            SensorSource::SysfsDirect
+        } else if current_ma.is_some() && voltage_v.is_some() {
+            SensorSource::Calculated
+        } else {
+            SensorSource::Unavailable
+        };
         let power_w = therm
             .power_w
-            .or(sysfs_w)
+            .or(sysfs_pwr.power_w)
             .or_else(|| match (current_ma, voltage_v) {
                 (Some(ma), Some(v)) => Some(round2((ma / 1000.0) * v)),
                 _ => None,
@@ -1372,15 +1801,20 @@ impl TelemetryMonitor {
             timestamp: (elapsed * 100.0).round() / 100.0,
             wall_time: chrono::Local::now().format("%H:%M:%S").to_string(),
             package: pkg,
-            fps,
-            frame_time_ms: ft_ms,
-            jank_count: janks,
-            big_jank_count: big_janks,
+            fps: sf_stats.fps,
+            frame_time_ms: sf_stats.avg_frame_time_ms,
+            refresh_period_ms: sf_stats.refresh_period_ms,
+            frame_deltas_ms: sf_stats.frame_deltas_ms,
+            missed_frame_count: sf_stats.missed_frame_count,
+            jank_count: sf_stats.jank_count,
+            big_jank_count: sf_stats.big_jank_count,
             cpu_pct,
             cpu_max_mhz,
             cpu_cluster_mhz,
             cpu_temp_c,
+            cpu_temp_source,
             gpu_temp_c,
+            gpu_temp_source,
             gpu_util_pct,
             gpu_clock_mhz,
             gpu_vram_mb: self.last_gpu_vram_mb,
@@ -1388,13 +1822,17 @@ impl TelemetryMonitor {
             skin_temp_c: therm.skin_temp_c.or(tz.skin_temp_c),
             power_w,
             current_ma,
+            current_ma_raw,
             voltage_v,
+            power_source,
+            charging_state,
             battery_level: batt_level,
             thermal_status: therm.thermal_status,
             ram_used_mb: mem.used_mb,
             ram_total_mb: mem.total_mb,
             app_ram_mb: self.last_app_ram_mb,
             cores,
+            cpu_cluster_temps,
             gpu_temps,
             npu_temps,
             extra_temps,
@@ -1407,22 +1845,26 @@ impl TelemetryMonitor {
 
 pub fn export_csv(samples: &[PerfSample], path: &Path) -> Result<(), String> {
     let mut out = String::from(
-        "timestamp,wall_time,package,fps,frame_time_ms,jank_count,big_jank_count,cpu_pct,cpu_max_mhz,cpu_temp_c,gpu_temp_c,gpu_util_pct,gpu_clock_mhz,gpu_vram_mb,skin_temp_c,battery_temp_c,power_w,current_ma,voltage_v,battery_level,thermal_status,ram_used_mb,ram_total_mb,app_ram_mb\n",
+        "timestamp,wall_time,package,fps,frame_time_ms,refresh_period_ms,frames_in_tick,missed_frames,jank_count,big_jank_count,cpu_pct,cpu_max_mhz,cpu_temp_c,cpu_temp_source,gpu_temp_c,gpu_util_pct,gpu_clock_mhz,gpu_vram_mb,skin_temp_c,battery_temp_c,power_w,current_ma,current_ma_raw,voltage_v,charging_state,battery_level,thermal_status,ram_used_mb,ram_total_mb,app_ram_mb\n",
     );
     let opt = |v: Option<f32>| v.map(|x| x.to_string()).unwrap_or_default();
     for s in samples {
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             s.timestamp,
             s.wall_time,
             s.package,
             s.fps,
             s.frame_time_ms,
+            s.refresh_period_ms,
+            s.frame_deltas_ms.len(),
+            s.missed_frame_count,
             s.jank_count,
             s.big_jank_count,
             s.cpu_pct,
             s.cpu_max_mhz,
             opt(s.cpu_temp_c),
+            s.cpu_temp_source.tag(),
             opt(s.gpu_temp_c),
             opt(s.gpu_util_pct),
             s.gpu_clock_mhz.map(|x| x.to_string()).unwrap_or_default(),
@@ -1431,7 +1873,9 @@ pub fn export_csv(samples: &[PerfSample], path: &Path) -> Result<(), String> {
             opt(s.battery_temp_c),
             opt(s.power_w),
             opt(s.current_ma),
+            opt(s.current_ma_raw),
             opt(s.voltage_v),
+            s.charging_state.label(),
             s.battery_level.map(|x| x.to_string()).unwrap_or_default(),
             s.thermal_status,
             s.ram_used_mb,
@@ -1447,10 +1891,10 @@ fn json_opt(v: Option<f32>) -> String {
 }
 
 /// Interactive, self-contained offline HTML Benchmark Report with:
-/// - Peak, Average, Min, 1% Low & 0.1% Low reference lines + callout pills on charts
+/// - True per-frame 1% Low, 0.1% Low, P95, P99 & refresh-rate-aware Missed/Jank/Big Jank
+/// - Sensor Provenance table (HAL / Sysfs / Cluster / Calc / N/A) & Battery Charging state
 /// - Synchronized hover crosshair & live telemetry inspector across all 3 charts
-/// - FPS Stability stacked bar, Efficiency (FPS/W), Per-Core & GPU Peak tables
-/// - Generated by HyperForge · by Timothy Kenneth
+/// - Generated by Universal Android Profiler (UAP) - by Timothy Kenneth
 pub fn export_html_report(
     samples: &[PerfSample],
     summary: &SessionSummary,
@@ -1556,6 +2000,31 @@ pub fn export_html_report(
         .map(|s| s.gpu_model.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("Detected via SurfaceFlinger");
+    let frame_stat_mode = if summary.per_frame_stats {
+        format!("True per-frame ({} frames)", summary.total_frames)
+    } else {
+        "Per-sample fallback".into()
+    };
+    let hz_label = if summary.display_refresh_hz > 0.0 {
+        format!("{:.0}Hz", summary.display_refresh_hz)
+    } else {
+        format!("{}Hz", device.max_refresh_hz)
+    };
+    let pwr_note = if summary.charging_detected {
+        "External power active (net battery current)".to_string()
+    } else {
+        format!("Battery drain · {}", summary.power_source.tag())
+    };
+    let gpu_util_src = if summary.peak_gpu_util_pct.is_some() {
+        "Sysfs (kgsl/ged/mali)"
+    } else {
+        "N/A (SELinux restricted)"
+    };
+    let gpu_vram_src = if summary.peak_gpu_vram_mb.is_some() {
+        "dumpsys gpu (Global total)"
+    } else {
+        "N/A"
+    };
 
     let doc = format!(
         r##"<!DOCTYPE html>
@@ -1563,9 +2032,9 @@ pub fn export_html_report(
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>HyperForge Report - {pkg} ({model})</title>
+<title>UAP Report - {pkg} ({model})</title>
 <style>
-:root{{--bg:#0D0F13;--surf:#141821;--surf2:#1A1F2B;--line:#252B3B;--txt:#F1F4F9;--sub:#9AA3B5;--muted:#6B7487;--gold:#FFD400;--green:#22C55E;--cyan:#0EA5E9;--purple:#A855F7;--pink:#EC4899;--orange:#F97316;--amber:#F59E0B;--red:#EF4444;}}
+:root{{--bg:#0D0F13;--surf:#141821;--surf2:#1A1F2B;--line:#252B3B;--txt:#F1F4F9;--sub:#9AA3B5;--muted:#6B7487;--gold:#FACC15;--green:#22C55E;--cyan:#0EA5E9;--purple:#A855F7;--pink:#EC4899;--orange:#F97316;--amber:#F59E0B;--red:#EF4444;}}
 *{{box-sizing:border-box}}
 body{{margin:0;padding:28px 20px 48px;background:var(--bg);color:var(--txt);font-family:'Segoe UI',system-ui,-apple-system,sans-serif;line-height:1.45}}
 .wrap{{max-width:1120px;margin:0 auto}}
@@ -1573,7 +2042,8 @@ body{{margin:0;padding:28px 20px 48px;background:var(--bg);color:var(--txt);font
 .top{{display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:12px;padding-bottom:16px;border-bottom:1px solid var(--line)}}
 .brand{{display:flex;align-items:center;gap:10px}}
 .brand h1{{margin:0;font-size:24px;letter-spacing:-0.02em}}
-.pill{{font-size:11px;font-weight:700;padding:3px 8px;border-radius:4px;background:rgba(255,212,0,.14);color:var(--gold);text-transform:uppercase}}
+.pill{{font-size:11px;font-weight:700;padding:3px 8px;border-radius:4px;background:rgba(250,204,21,.14);color:var(--gold);text-transform:uppercase}}
+.src-tag{{font-size:10px;font-weight:700;padding:2px 6px;border-radius:3px;background:var(--surf2);border:1px solid var(--line);color:var(--sub);text-transform:uppercase}}
 .meta{{color:var(--sub);font-size:12.5px;margin-top:6px}}
 .meta b{{color:var(--txt)}}
 .author{{font-size:12px;color:var(--muted);text-align:right}}
@@ -1610,8 +2080,8 @@ footer{{margin-top:34px;padding-top:16px;border-top:1px solid var(--line);displa
   <div class="top">
     <div>
       <div class="brand">
-        <h1>HyperForge Benchmark Report</h1>
-        <span class="pill">HyperOS Telemetry</span>
+        <h1>Universal Android Profiler Report</h1>
+        <span class="pill">UAP Telemetry</span>
       </div>
       <div class="meta">
         Target: <b class="mono">{pkg}</b> &nbsp;·&nbsp;
@@ -1620,14 +2090,14 @@ footer{{margin-top:34px;padding-top:16px;border-top:1px solid var(--line);displa
         OS: <b>{hos}</b> (Android {andr})
       </div>
       <div class="meta">
-        Duration: <b class="mono">{dur}s</b> ({cnt} samples) &nbsp;·&nbsp;
+        Duration: <b class="mono">{dur}s</b> ({cnt} ticks · {frame_stat_mode} · Panel {hz_label}) &nbsp;·&nbsp;
         GPU: <span class="mono">{gpu_name}</span> &nbsp;·&nbsp;
         Captured: <span class="mono">{now}</span>
       </div>
     </div>
     <div class="author">
-      Generated by <b>HyperForge v2.0.0</b><br/>
-      Crafted by <b>Timothy Kenneth</b>
+      Generated by <b>Universal Android Profiler (UAP) v2.1.0</b><br/>
+      Created by <b>Timothy Kenneth</b>
     </div>
   </div>
 
@@ -1635,22 +2105,22 @@ footer{{margin-top:34px;padding-top:16px;border-top:1px solid var(--line);displa
     <div class="kpi">
       <div class="lbl">Average FPS</div>
       <div class="val c-gold mono">{afps}</div>
-      <div class="sub mono">Peak {maxfps} · Min {minfps}<br/>1% Low {low1} · 0.1% Low {low01}</div>
+      <div class="sub mono">Peak {maxfps} · Min {minfps} · σ {sd}<br/>1% Low {low1} · 0.1% Low {low01}</div>
     </div>
     <div class="kpi">
-      <div class="lbl">Frame Time &amp; Stability</div>
+      <div class="lbl">Frame Pacing (Per-Frame)</div>
       <div class="val mono">{aft} ms</div>
-      <div class="sub mono">P95 {p95}ms · P99 {p99}ms<br/>Janks {j} · Big Janks {bj} · σ {sd}</div>
+      <div class="sub mono">P95 {p95}ms · P99 {p99}ms<br/>Missed {missed} · Janks {j} · Big {bj}</div>
     </div>
     <div class="kpi">
-      <div class="lbl">Power &amp; Efficiency</div>
+      <div class="lbl">Battery Power</div>
       <div class="val c-green mono">{apwr}</div>
-      <div class="sub mono">Peak {ppwr}<br/>Efficiency: {fpw}</div>
+      <div class="sub mono">Peak {ppwr} · Eff {fpw}<br/>{pwr_note}</div>
     </div>
     <div class="kpi">
       <div class="lbl">SoC &amp; Chassis Thermals</div>
       <div class="val c-purple mono">{pcpu}</div>
-      <div class="sub mono">CPU Avg {acpu_t} · GPU Peak {pgpu}<br/>Skin {pskin} · Batt {pbatt}</div>
+      <div class="sub mono">CPU Avg {acpu_t} ({cpu_src}) · GPU {pgpu}<br/>Skin {pskin} · Batt {pbatt}</div>
     </div>
     <div class="kpi">
       <div class="lbl">Memory &amp; Game PSS</div>
@@ -1675,7 +2145,7 @@ footer{{margin-top:34px;padding-top:16px;border-top:1px solid var(--line);displa
 
   <div class="inspector mono" id="insp">
     <span class="tag">Hover any chart to inspect</span>
-    <span id="insp-val" class="muted">Synchronized crosshair across FPS, SoC Thermals &amp; Power</span>
+    <span id="insp-val" class="muted">Synchronized crosshair across FPS, SoC Thermals &amp; Battery Power</span>
   </div>
 
   <div class="chart-block">
@@ -1705,7 +2175,7 @@ footer{{margin-top:34px;padding-top:16px;border-top:1px solid var(--line);displa
 
   <div class="chart-block">
     <div class="chart-head">
-      <h3>Battery Power Draw (W) &amp; Skin / Battery Thermals (°C)</h3>
+      <h3>Battery Power (W) &amp; Skin / Battery Thermals (°C)</h3>
       <div class="badges mono">
         <span class="badge c-green">Power Avg {apwr} · Peak {ppwr}</span>
         <span class="badge c-orange">Skin Avg {askin_t} · Peak {pskin}</span>
@@ -1717,14 +2187,26 @@ footer{{margin-top:34px;padding-top:16px;border-top:1px solid var(--line);displa
 
   <div class="tables">
     <div>
-      <div class="sec-title" style="margin-top:0">CPU Per-Core Summary (CPU0 - CPU7)</div>
+      <div class="sec-title" style="margin-top:0">CPU Per-Core Summary (CPU0 - CPU7) <span class="src-tag">{cpu_src}</span></div>
       <table class="mono">
         <thead><tr><th>Core</th><th>Avg Load</th><th>Max Clock</th><th>Peak Temp</th></tr></thead>
         <tbody>{core_rows_html}</tbody>
       </table>
+      <div class="sec-title">Sensor Provenance &amp; Confidence</div>
+      <table class="mono">
+        <thead><tr><th>Domain</th><th>Source</th><th>Detail</th></tr></thead>
+        <tbody>
+          <tr><td>Frame Pacing</td><td><span class="src-tag">SurfaceFlinger</span></td><td>{frame_stat_mode}</td></tr>
+          <tr><td>CPU Thermals</td><td><span class="src-tag">{cpu_src}</span></td><td>{cpu_src_desc}</td></tr>
+          <tr><td>GPU Thermals</td><td><span class="src-tag">{gpu_src}</span></td><td>{gpu_src_desc}</td></tr>
+          <tr><td>GPU Utilization</td><td><span class="src-tag">{gpu_util_src}</span></td><td>SELinux-safe optional probe</td></tr>
+          <tr><td>GPU VRAM</td><td><span class="src-tag">{gpu_vram_src}</span></td><td>Global renderer allocation</td></tr>
+          <tr><td>Battery Power</td><td><span class="src-tag">{pwr_src}</span></td><td>{pwr_note}</td></tr>
+        </tbody>
+      </table>
     </div>
     <div>
-      <div class="sec-title" style="margin-top:0">GPU Thermal Zones (Peak)</div>
+      <div class="sec-title" style="margin-top:0">GPU Thermal Zones (Peak) <span class="src-tag">{gpu_src}</span></div>
       <table class="mono">
         <thead><tr><th>Zone</th><th>Peak Temp</th></tr></thead>
         <tbody>{gpu_rows_html}</tbody>
@@ -1739,14 +2221,14 @@ footer{{margin-top:34px;padding-top:16px;border-top:1px solid var(--line);displa
           <tr><td>GPU Temp</td><td class="c-pink">{agpu_t}</td><td class="c-pink">{pgpu}</td></tr>
           <tr><td>Skin Temp</td><td class="c-orange">{askin_t}</td><td class="c-orange">{pskin}</td></tr>
           <tr><td>Battery Temp</td><td class="c-amber">{abatt_t}</td><td class="c-amber">{pbatt}</td></tr>
-          <tr><td>Power Draw</td><td class="c-green">{apwr}</td><td class="c-green">{ppwr}</td></tr>
+          <tr><td>Battery Power</td><td class="c-green">{apwr}</td><td class="c-green">{ppwr}</td></tr>
         </tbody>
       </table>
     </div>
   </div>
 
   <footer>
-    <span><b>HyperForge v2.0.0</b> - Universal HyperOS Optimizer &amp; Telemetry Suite</span>
+    <span><b>Universal Android Profiler (UAP) v2.1.0</b> - Zero-Root Android Telemetry &amp; Optimizer</span>
     <span>Created by <b>Timothy Kenneth</b> · Offline Interactive Report</span>
   </footer>
 </div>
@@ -1964,6 +2446,8 @@ renderAll();
         andr = device.android_version,
         dur = summary.duration_sec,
         cnt = summary.samples_count,
+        frame_stat_mode = frame_stat_mode,
+        hz_label = hz_label,
         gpu_name = gpu_name,
         now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
         afps = summary.avg_fps,
@@ -1975,12 +2459,21 @@ renderAll();
         aft = summary.avg_frame_time_ms,
         p95 = summary.p95_frame_time_ms,
         p99 = summary.p99_frame_time_ms,
+        missed = summary.total_missed_frames,
         j = summary.total_janks,
         bj = summary.total_big_janks,
         acpu = summary.avg_cpu_pct,
         pkcpu = summary.peak_cpu_pct,
         acpu_t = fmt1(summary.avg_cpu_temp_c, "°C"),
         pcpu = fmt1(summary.peak_cpu_temp_c, "°C"),
+        cpu_src = summary.cpu_temp_source.tag(),
+        cpu_src_desc = summary.cpu_temp_source.label(),
+        gpu_src = summary.gpu_temp_source.tag(),
+        gpu_src_desc = summary.gpu_temp_source.label(),
+        gpu_util_src = gpu_util_src,
+        gpu_vram_src = gpu_vram_src,
+        pwr_src = summary.power_source.tag(),
+        pwr_note = pwr_note,
         agpu_t = fmt1(summary.avg_gpu_temp_c, "°C"),
         pgpu = fmt1(summary.peak_gpu_temp_c, "°C"),
         askin_t = fmt1(summary.avg_skin_temp_c, "°C"),
@@ -2013,17 +2506,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_snapdragon_and_mediatek_thermal_zones() {
+    fn parses_snapdragon_mediatek_exynos_tensor_thermal_zones_without_faking_cores() {
         let qcom = "cpu-0-0=54200\ncpu-1-0=58900\ngpu-0=46100\nnsphmx-0=44000\nddr-0=42000\n";
         let tz = parse_thermal_zones(qcom);
         assert_eq!(tz.cpu_temp_c, Some(58.9));
         assert_eq!(tz.gpu_temp_c, Some(46.1));
+        assert_eq!(tz.cpu_per_core.get(&0), Some(&54.2));
+        assert_eq!(tz.cpu_per_core.get(&1), Some(&58.9));
+        // Must NOT fabricate core 2..7 when only 2 explicit zones exist
+        assert_eq!(tz.cpu_per_core.get(&2), None);
 
         let mtk = "mtktscpu=61500\nmtktsgpu=51200\nap_ntc=40500\n";
         let tz2 = parse_thermal_zones(mtk);
         assert_eq!(tz2.cpu_temp_c, Some(61.5));
         assert_eq!(tz2.gpu_temp_c, Some(51.2));
         assert_eq!(tz2.skin_temp_c, Some(40.5));
+        assert!(tz2.cpu_per_core.is_empty());
+        assert_eq!(tz2.cpu_cluster_zones.get("MTKTSCPU"), Some(&61.5));
+
+        let exynos_tensor = "BIG=66000\nG3D=53000\ntpu_therm=47500\nquiet_therm=39200\n";
+        let tz3 = parse_thermal_zones(exynos_tensor);
+        assert_eq!(tz3.cpu_temp_c, Some(66.0));
+        assert_eq!(tz3.gpu_temp_c, Some(53.0));
+        assert_eq!(tz3.npu_per_zone.get("TPU_THERM"), Some(&47.5));
+        assert_eq!(tz3.skin_temp_c, Some(39.2));
 
         let mem = "Total PSS by process:\n  1,024,000K: com.mobile.legends:UnityKillsMe (pid 1234)\n    200,000K: com.mobile.legends (pid 1200)\n";
         let pss = parse_multiproc_meminfo(mem, "com.mobile.legends").unwrap();
@@ -2096,21 +2602,83 @@ Current cooling devices from HAL:
     }
 
     #[test]
-    fn normalizes_battery_current_and_power_units() {
+    fn normalizes_battery_current_and_preserves_signed_direction() {
         // Negative microamperes + microvolts (common Qualcomm/MediaTek sysfs)
-        let (ma, v, w) = normalize_battery_power(Some(-450_000.0), Some(4_200_000.0));
-        assert_eq!(ma, Some(450.0));
-        assert_eq!(v, Some(4.2));
-        assert_eq!(w, Some(1.89));
+        let np = normalize_battery_power(Some(-450_000.0), Some(4_200_000.0));
+        assert_eq!(np.current_ma, Some(450.0));
+        assert_eq!(np.current_ma_raw, Some(-450.0));
+        assert_eq!(np.voltage_v, Some(4.2));
+        assert_eq!(np.power_w, Some(1.89));
 
         // Positive milliamperes + millivolts
-        let (ma2, v2, w2) = normalize_battery_power(Some(320.0), Some(3850.0));
-        assert_eq!(ma2, Some(320.0));
-        assert_eq!(v2, Some(3.85));
-        assert_eq!(w2, Some(1.23));
+        let np2 = normalize_battery_power(Some(320.0), Some(3850.0));
+        assert_eq!(np2.current_ma, Some(320.0));
+        assert_eq!(np2.current_ma_raw, Some(320.0));
+        assert_eq!(np2.voltage_v, Some(3.85));
+        assert_eq!(np2.power_w, Some(1.23));
 
         // Missing or zero values yield None (never panic or divide by zero)
-        assert_eq!(normalize_battery_power(None, Some(4.1)), (None, Some(4.1), None));
+        let np3 = normalize_battery_power(None, Some(4.1));
+        assert_eq!(np3.current_ma, None);
+        assert_eq!(np3.voltage_v, Some(4.1));
+        assert_eq!(np3.power_w, None);
+
+        let usb_chg = "  AC powered: false\n  USB powered: true\n  status: 2\n  level: 85\n";
+        assert_eq!(parse_battery_charging_state(usb_chg), ChargingState::ChargingUsb);
+        assert!(parse_battery_charging_state(usb_chg).is_external_power());
+
+        let dis = "  AC powered: false\n  USB powered: false\n  status: 3\n  level: 80\n";
+        assert_eq!(parse_battery_charging_state(dis), ChargingState::Discharging);
+        assert!(!parse_battery_charging_state(dis).is_external_power());
+    }
+
+    #[test]
+    fn refresh_rate_aware_frame_pacing_and_true_per_frame_1pct_low() {
+        // Scenario 1: 120Hz display (8.33ms budget) with steady 120 FPS + one 20ms stutter + one 100ms freeze
+        let mut lines_120 = String::from("8333333\n");
+        let mut t: u64 = 1_000_000_000_000;
+        for i in 0..100 {
+            let step_ns = match i {
+                50 => 20_000_000,  // 20ms frame (> 2x 8.33ms -> Jank!)
+                80 => 100_000_000, // 100ms frame (> 50ms -> Big Jank!)
+                _ => 8_333_333,
+            };
+            t += step_ns;
+            lines_120.push_str(&format!("{t}\t{t}\t{t}\n"));
+        }
+        let st = parse_surfaceflinger_latency(&lines_120, 0, &[]);
+        assert!(st.frame_deltas_ms.len() >= 90);
+        assert!(st.jank_count >= 2, "20ms & 100ms spikes at 120Hz must both count as janks");
+        assert!(st.big_jank_count >= 1, "100ms spike must count as big jank");
+
+        // Compute true per-frame 1% Low across the session: the 100ms spike MUST pull 1% Low down sharply!
+        let sample = PerfSample {
+            timestamp: 1.0,
+            fps: st.fps,
+            frame_time_ms: st.avg_frame_time_ms,
+            refresh_period_ms: st.refresh_period_ms,
+            frame_deltas_ms: st.frame_deltas_ms,
+            missed_frame_count: st.missed_frame_count,
+            jank_count: st.jank_count,
+            big_jank_count: st.big_jank_count,
+            ..Default::default()
+        };
+        let sum = compute_summary(&[sample]);
+        assert!(sum.per_frame_stats);
+        assert!(sum.low_1pct_fps < 30.0, "100ms stutter must tank true per-frame 1% Low, got {}", sum.low_1pct_fps);
+        assert!(sum.p99_frame_time_ms >= 20.0, "P99 frame time should reflect stutter, got {}", sum.p99_frame_time_ms);
+
+        // Scenario 2: Locked 60 FPS (16.67ms) game on a 120Hz display -> MUST have 0 false-positive janks!
+        let mut lines_60_on_120 = String::from("8333333\n");
+        let mut t2: u64 = 2_000_000_000_000;
+        for _ in 0..40 {
+            t2 += 16_666_667;
+            lines_60_on_120.push_str(&format!("{t2}\t{t2}\t{t2}\n"));
+        }
+        let st60 = parse_surfaceflinger_latency(&lines_60_on_120, 0, &[]);
+        assert_eq!(st60.missed_frame_count, 0);
+        assert_eq!(st60.jank_count, 0);
+        assert_eq!(st60.big_jank_count, 0);
     }
 
     #[test]

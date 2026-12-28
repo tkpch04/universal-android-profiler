@@ -11,6 +11,7 @@ pub struct Tweak {
     pub description: &'static str,
     pub default_enabled: bool,
     pub experimental: bool,
+    pub hyperos_only: bool,
     pub commands: &'static [&'static [&'static str]],
     pub revert_commands: &'static [&'static [&'static str]],
 }
@@ -35,9 +36,10 @@ pub const TWEAKS: &[Tweak] = &[
         id: "refresh_lock",
         name: "Lock Peak Refresh Rate (Auto / Selected Hz)",
         category: "Display & UI",
-        description: "Forces min, peak, and user refresh rate to your panel's max Hz (60/90/120/144Hz) to stop HyperOS dropping to 60Hz.",
+        description: "Forces min, peak, and user refresh rate to your panel's max Hz (60/90/120/144Hz) to stop OEM throttling to 60Hz.",
         default_enabled: true,
         experimental: false,
+        hyperos_only: false,
         commands: &[
             &["shell", "settings", "put", "system", "peak_refresh_rate", "120.0"],
             &["shell", "settings", "put", "system", "min_refresh_rate", "120.0"],
@@ -53,9 +55,10 @@ pub const TWEAKS: &[Tweak] = &[
         id: "anim_05x",
         name: "Snappy UI Animations (0.5x)",
         category: "Display & UI",
-        description: "Halves window, transition, and animator durations for noticeably faster app switching across all HyperOS devices.",
+        description: "Halves window, transition, and animator durations for noticeably faster app switching across all Android devices.",
         default_enabled: true,
         experimental: false,
+        hyperos_only: false,
         commands: &[
             &["shell", "settings", "put", "global", "window_animation_scale", "0.5"],
             &["shell", "settings", "put", "global", "transition_animation_scale", "0.5"],
@@ -71,9 +74,10 @@ pub const TWEAKS: &[Tweak] = &[
         id: "disable_blurs",
         name: "Disable Window Blurs & Reduce Transparency",
         category: "Display & UI",
-        description: "Disables real-time Control Center Gaussian blur & transparency compositing - eliminates micro-stutters on Redmi & POCO.",
+        description: "Disables real-time Gaussian blur & transparency compositing to reduce GPU overhead and UI micro-stutters.",
         default_enabled: false,
         experimental: false,
+        hyperos_only: false,
         commands: &[
             &["shell", "settings", "put", "global", "disable_window_blurs", "1"],
             &["shell", "settings", "put", "global", "accessibility_reduce_transparency", "1"],
@@ -90,6 +94,7 @@ pub const TWEAKS: &[Tweak] = &[
         description: "Sets HyperOS Memory Extension (ram_expand_size) to 0 to avoid slow UFS swap stutters and reduce NAND wear.",
         default_enabled: true,
         experimental: false,
+        hyperos_only: true,
         commands: &[&["shell", "settings", "put", "global", "ram_expand_size", "0"]],
         revert_commands: &[&["shell", "settings", "delete", "global", "ram_expand_size"]],
     },
@@ -100,6 +105,7 @@ pub const TWEAKS: &[Tweak] = &[
         description: "Freezes idle cached processes in RAM so they consume zero CPU cycles during gameplay or heavy multitasking.",
         default_enabled: true,
         experimental: false,
+        hyperos_only: false,
         commands: &[&["shell", "settings", "put", "global", "cached_apps_freezer", "enabled"]],
         revert_commands: &[&["shell", "settings", "put", "global", "cached_apps_freezer", "default"]],
     },
@@ -110,6 +116,7 @@ pub const TWEAKS: &[Tweak] = &[
         description: "Requests sustained CPU/GPU clock ceilings via Android PowerManager to cut frame-time jitter (resets on reboot).",
         default_enabled: false,
         experimental: false,
+        hyperos_only: false,
         commands: &[&["shell", "cmd", "power", "set-fixed-performance-mode-enabled", "true"]],
         revert_commands: &[&["shell", "cmd", "power", "set-fixed-performance-mode-enabled", "false"]],
     },
@@ -120,6 +127,7 @@ pub const TWEAKS: &[Tweak] = &[
         description: "Stops background activity-start logging, security report uploads, and crash broadcasts.",
         default_enabled: true,
         experimental: false,
+        hyperos_only: false,
         commands: &[
             &["shell", "settings", "put", "global", "activity_starts_logging_enabled", "0"],
             &["shell", "settings", "put", "global", "send_action_app_error", "0"],
@@ -138,6 +146,7 @@ pub const TWEAKS: &[Tweak] = &[
         description: "Removes com.miui.msa.global & com.miui.systemAdSolution for user 0 (fully reversible).",
         default_enabled: true,
         experimental: false,
+        hyperos_only: true,
         commands: &[
             &["shell", "pm", "uninstall", "-k", "--user", "0", "com.miui.msa.global"],
             &["shell", "pm", "uninstall", "-k", "--user", "0", "com.miui.systemAdSolution"],
@@ -154,6 +163,7 @@ pub const TWEAKS: &[Tweak] = &[
         description: "Removes com.miui.analytics and com.miui.daemon background telemetry services for user 0.",
         default_enabled: true,
         experimental: false,
+        hyperos_only: true,
         commands: &[
             &["shell", "pm", "uninstall", "-k", "--user", "0", "com.miui.analytics"],
             &["shell", "pm", "uninstall", "-k", "--user", "0", "com.miui.daemon"],
@@ -173,6 +183,7 @@ pub const TWEAKS: &[Tweak] = &[
         description: "Clears com.miui.powerkeeper throttle cache via 'pm clear' without uninstalling it (safe for HyperOS 2/3 Game Turbo & refresh rate switching).",
         default_enabled: false,
         experimental: true,
+        hyperos_only: true,
         commands: &[&["shell", "pm", "clear", "com.miui.powerkeeper"]],
         revert_commands: &[
             &["shell", "cmd", "package", "install-existing", "com.miui.powerkeeper"],
@@ -186,6 +197,7 @@ pub const TWEAKS: &[Tweak] = &[
         description: "Raises Android's 32-child-process ceiling so Unity/Termux/emulator background workers aren't silently killed.",
         default_enabled: false,
         experimental: true,
+        hyperos_only: false,
         commands: &[
             &["shell", "device_config", "set_sync_disabled_for_tests", "persistent"],
             &["shell", "device_config", "put", "activity_manager", "max_phantom_processes", "2147483647"],
@@ -204,6 +216,7 @@ pub const TWEAKS: &[Tweak] = &[
         description: "Activates native HyperOS speed_mode=1 and forces updatable game graphics driver across apps.",
         default_enabled: false,
         experimental: true,
+        hyperos_only: true,
         commands: &[
             &["shell", "settings", "put", "system", "speed_mode", "1"],
             &["shell", "settings", "put", "global", "updatable_driver_all_apps", "1"],
@@ -222,6 +235,7 @@ pub const TWEAKS: &[Tweak] = &[
         description: "Disables background Wi-Fi/BLE scanning and app standby throttling to minimize ping jitter in online matches.",
         default_enabled: false,
         experimental: true,
+        hyperos_only: false,
         commands: &[
             &["shell", "settings", "put", "global", "wifi_scan_always_enabled", "0"],
             &["shell", "settings", "put", "global", "ble_scan_always_enabled", "0"],
@@ -240,6 +254,7 @@ pub const TWEAKS: &[Tweak] = &[
         description: "Reduces long-press/multi-press timeouts to 250ms and zeroes tap blocking thresholds for instant touch response.",
         default_enabled: false,
         experimental: true,
+        hyperos_only: false,
         commands: &[
             &["shell", "settings", "put", "secure", "long_press_timeout", "250"],
             &["shell", "settings", "put", "secure", "multi_press_timeout", "250"],
@@ -255,11 +270,14 @@ pub const TWEAKS: &[Tweak] = &[
     },
 ];
 
-pub fn build_tweak_commands(t: &Tweak, hz: u32) -> Vec<(String, Vec<String>)> {
+pub fn build_tweak_commands(t: &Tweak, hz: u32, is_hyperos: bool) -> Vec<(String, Vec<String>)> {
+    if t.hyperos_only && !is_hyperos {
+        return Vec::new();
+    }
     if t.id == "refresh_lock" {
         let hz_f = format!("{}.0", hz);
         let hz_i = hz.to_string();
-        return vec![
+        let mut out = vec![
             (
                 format!("Lock {}Hz Refresh Rate", hz),
                 vec!["shell".into(), "settings".into(), "put".into(), "system".into(), "peak_refresh_rate".into(), hz_f.clone()],
@@ -272,11 +290,14 @@ pub fn build_tweak_commands(t: &Tweak, hz: u32) -> Vec<(String, Vec<String>)> {
                 format!("Lock {}Hz Refresh Rate", hz),
                 vec!["shell".into(), "settings".into(), "put".into(), "system".into(), "user_refresh_rate".into(), hz_i.clone()],
             ),
-            (
+        ];
+        if is_hyperos {
+            out.push((
                 format!("Lock {}Hz Refresh Rate", hz),
                 vec!["shell".into(), "settings".into(), "put".into(), "system".into(), "miui_refresh_rate".into(), hz_i],
-            ),
-        ];
+            ));
+        }
+        return out;
     }
     t.commands
         .iter()
@@ -393,7 +414,7 @@ pub fn export_snapshot(
     dest: &Path,
 ) -> Result<(), String> {
     let snap = Snapshot {
-        tool: "HyperForge v2.0.0",
+        tool: "Universal Android Profiler (UAP) v2.1.0",
         author: "Timothy Kenneth",
         captured_at: chrono::Local::now().to_rfc3339(),
         device: info,

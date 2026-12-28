@@ -56,7 +56,7 @@ jobs:
             Copy-Item -Path $src -Destination (Join-Path $adbDir $file) -Force
           }
 
-          Copy-Item -Path "rust-app\target\release\HyperForge.exe" -Destination (Join-Path $stage "HyperForge.exe") -Force
+          Copy-Item -Path "rust-app\target\release\UAP.exe" -Destination (Join-Path $stage "UAP.exe") -Force
           Copy-Item -Path "README.md" -Destination (Join-Path $stage "README.md") -Force
           if (Test-Path "LICENSE") {
             Copy-Item -Path "LICENSE" -Destination (Join-Path $stage "LICENSE") -Force
@@ -70,7 +70,7 @@ jobs:
           } else {
             "dev-" + $env:GITHUB_SHA.Substring(0, 7)
           }
-          $zipName = "HyperForge-$tag-windows-x64.zip"
+          $zipName = "UAP-$tag-windows-x64.zip"
           Compress-Archive -Path "release-stage\*" -DestinationPath $zipName -Force
           $sizeMb = [math]::Round((Get-Item $zipName).Length / 1MB, 2)
           Write-Host "Packaged $zipName ($sizeMb MB)"
@@ -79,7 +79,7 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HyperForge-windows-x64
+          name: UAP-windows-x64
           path: ${{ steps.package.outputs.zip_name }}
 
       - name: Publish GitHub Release

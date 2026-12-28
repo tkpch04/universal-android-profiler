@@ -80,6 +80,7 @@ pub struct DeviceInfo {
     pub model: String,
     pub android_version: String,
     pub hyperos_version: String,
+    pub is_hyperos: bool,
     pub soc: String,
     pub max_refresh_hz: u32,
     pub battery_level: Option<i32>,
@@ -184,7 +185,7 @@ impl AdbClient {
                 ok: false,
                 returncode: -1,
                 stdout: String::new(),
-                stderr: "ADB binary not found. Place adb.exe next to HyperForge or in C:\\adb.".into(),
+                stderr: "ADB binary not found. Place adb.exe next to UAP or in C:\\adb.".into(),
             };
         };
         cmd.args(args);
@@ -314,12 +315,20 @@ impl AdbClient {
                 a
             }
         };
+        let brand_low = info.brand.to_lowercase();
+        info.is_hyperos = !hos.is_empty()
+            || matches!(brand_low.as_str(), "xiaomi" | "poco" | "redmi");
         let inc = self.get_prop("ro.build.version.incremental");
-        info.hyperos_version = match (hos.is_empty(), inc.is_empty()) {
-            (false, false) => format!("{} ({})", hos, inc),
-            (false, true) => hos,
-            (true, false) => inc,
-            _ => "-".into(),
+        info.hyperos_version = if !hos.is_empty() {
+            if inc.is_empty() {
+                format!("HyperOS {}", hos)
+            } else {
+                format!("HyperOS {} ({})", hos, inc)
+            }
+        } else if !inc.is_empty() {
+            format!("Android {} ({})", info.android_version, inc)
+        } else {
+            format!("Android {}", info.android_version)
         };
         let soc = {
             let a = self.get_prop("ro.soc.model");
@@ -544,7 +553,7 @@ pub fn check_github_latest_release(repo: &str) -> Result<String, String> {
         "-H",
         "Accept: application/vnd.github+json",
         "-H",
-        "User-Agent: HyperForge",
+        "User-Agent: Universal-Android-Profiler",
         &url,
     ]);
     let out = cmd.output().map_err(|e| format!("Network check failed: {}", e))?;

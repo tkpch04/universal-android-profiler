@@ -2,11 +2,12 @@ use egui::Color32;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const APP_NAME: &str = "HyperForge";
-pub const APP_VERSION: &str = "2.0.2";
+pub const APP_NAME: &str = "Universal Android Profiler";
+pub const APP_SHORT: &str = "UAP";
+pub const APP_VERSION: &str = "2.1.0";
 pub const APP_AUTHOR: &str = "Timothy Kenneth";
-pub const GITHUB_REPO: &str = "tkpch04/hyperforge";
-pub const GITHUB_URL: &str = "https://github.com/tkpch04/hyperforge";
+pub const GITHUB_REPO: &str = "tkpch04/universal-android-profiler";
+pub const GITHUB_URL: &str = "https://github.com/tkpch04/universal-android-profiler";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccentTheme {
@@ -87,11 +88,11 @@ impl Default for AppConfig {
 impl AppConfig {
     pub fn config_path() -> PathBuf {
         if let Ok(appdata) = std::env::var("APPDATA") {
-            let dir = PathBuf::from(appdata).join("HyperForge");
+            let dir = PathBuf::from(&appdata).join("UAP");
             let _ = std::fs::create_dir_all(&dir);
             return dir.join("config.json");
         }
-        PathBuf::from("hyperforge_config.json")
+        PathBuf::from("uap_config.json")
     }
 
     pub fn load() -> Self {
@@ -99,6 +100,16 @@ impl AppConfig {
         if let Ok(txt) = std::fs::read_to_string(&path) {
             if let Ok(cfg) = serde_json::from_str::<AppConfig>(&txt) {
                 return cfg;
+            }
+        }
+        // Seamless one-time migration from legacy HyperForge config if present
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let legacy = PathBuf::from(appdata).join("HyperForge").join("config.json");
+            if let Ok(txt) = std::fs::read_to_string(&legacy) {
+                if let Ok(cfg) = serde_json::from_str::<AppConfig>(&txt) {
+                    let _ = cfg.save();
+                    return cfg;
+                }
             }
         }
         Self::default()
