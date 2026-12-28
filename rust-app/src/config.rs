@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 pub const APP_NAME: &str = "Universal Android Profiler";
 pub const APP_SHORT: &str = "UAP";
-pub const APP_VERSION: &str = "2.2.0";
+pub const APP_VERSION: &str = "2.2.1";
 pub const APP_AUTHOR: &str = "Timothy Kenneth";
 pub const GITHUB_REPO: &str = "tkpch04/universal-android-profiler";
 pub const GITHUB_URL: &str = "https://github.com/tkpch04/universal-android-profiler";
