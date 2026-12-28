@@ -81,7 +81,7 @@ impl Default for AppConfig {
         let default_export = default_output_dir();
         Self {
             dark_mode: true,
-            ui_scale: 1.05,
+            ui_scale: 1.0,
             accent: AccentTheme::ForgeGold,
             poll_interval_ms: 500,
             chart_window_sec: 180,

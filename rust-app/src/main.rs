@@ -1643,7 +1643,7 @@ impl UapApp {
 
     fn fixed_cell(ui: &mut egui::Ui, width: f32, text: RichText, align: egui::Align) {
         ui.allocate_ui_with_layout(
-            Vec2::new(width, 18.0),
+            Vec2::new(width, 21.0),
             egui::Layout::left_to_right(egui::Align::Center).with_main_align(align),
             |ui| {
                 ui.add(egui::Label::new(text).truncate());
@@ -2311,32 +2311,40 @@ impl UapApp {
                                    latest: &Option<PerfSample>,
                                    core_agg: &[CoreAgg; 8],
                                    cpu_cluster_agg: &BTreeMap<String, MetricAgg>| {
+                    let avail = (ui.available_width() - 8.0).max(400.0);
+                    let w_core = (avail * 0.105).clamp(46.0, 58.0);
+                    let w_load = (avail * 0.105).clamp(48.0, 60.0);
+                    let w_bar = (avail * 0.21).clamp(88.0, 128.0);
+                    let w_clk = (avail * 0.22).clamp(96.0, 120.0);
+                    let w_tmp = (avail * 0.34).clamp(154.0, 184.0);
+                    let tbl_w = w_core + w_load + w_bar + w_clk + w_tmp + 56.0;
+
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("CPU PER-CORE TELEMETRY (CPU0 - CPU7)").color(p.text_muted).strong().size(11.0));
                         src_badge(ui, cpu_src);
                     });
-                    ui.add_space(6.0);
-                    egui::Grid::new("cpu_cores_grid").striped(true).num_columns(5).spacing([10.0, 7.0]).show(ui, |ui| {
-                        Self::fixed_cell(ui, 42.0, RichText::new("Core").color(p.text_muted).size(11.0).strong(), egui::Align::Min);
-                        Self::fixed_cell(ui, 44.0, RichText::new("Load").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
-                        Self::fixed_cell(ui, 88.0, RichText::new("Utilization").color(p.text_muted).size(11.0).strong(), egui::Align::Min);
-                        Self::fixed_cell(ui, 84.0, RichText::new("Clock (MHz)").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
-                        Self::fixed_cell(ui, 146.0, RichText::new(mode_hdr).color(p.text_muted).size(11.0).strong(), egui::Align::Max);
+                    ui.add_space(8.0);
+                    egui::Grid::new("cpu_cores_grid").striped(true).num_columns(5).spacing([14.0, 8.5]).show(ui, |ui| {
+                        Self::fixed_cell(ui, w_core, RichText::new("Core").color(p.text_muted).size(11.0).strong(), egui::Align::Min);
+                        Self::fixed_cell(ui, w_load, RichText::new("Load").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
+                        Self::fixed_cell(ui, w_bar, RichText::new("Utilization").color(p.text_muted).size(11.0).strong(), egui::Align::Min);
+                        Self::fixed_cell(ui, w_clk, RichText::new("Clock (MHz)").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
+                        Self::fixed_cell(ui, w_tmp, RichText::new(mode_hdr).color(p.text_muted).size(11.0).strong(), egui::Align::Max);
                         ui.end_row();
                         for (i, &ca) in core_agg.iter().enumerate() {
                             let c = latest.as_ref().and_then(|s| s.cores.get(i));
                             let load = if ca.load.count > 0 { ca.load.pick(mmode) } else { 0.0 };
                             let cur_m = if ca.mhz.count > 0 { ca.mhz.pick(mmode) as u32 } else { 0 };
                             let max_m = c.map(|x| x.max_mhz).unwrap_or(0);
-                            Self::fixed_cell(ui, 42.0, RichText::new(format!("CPU{}", i)).monospace().color(p.text_primary).strong().size(12.5), egui::Align::Min);
-                            Self::fixed_cell(ui, 44.0, RichText::new(format!("{:>3.0}%", load)).monospace().color(p.text_primary).size(12.5), egui::Align::Max);
+                            Self::fixed_cell(ui, w_core, RichText::new(format!("CPU{}", i)).monospace().color(p.text_primary).strong().size(12.5), egui::Align::Min);
+                            Self::fixed_cell(ui, w_load, RichText::new(format!("{:>3.0}%", load)).monospace().color(p.text_primary).size(12.5), egui::Align::Max);
                             ui.add(
                                 egui::ProgressBar::new(load / 100.0)
-                                    .desired_width(88.0)
+                                    .desired_width(w_bar)
                                     .desired_height(9.0)
                                     .fill(semantic_load_bar(p, load)),
                             );
-                            Self::fixed_cell(ui, 84.0, RichText::new(format!("{:>4}/{:<4}", cur_m, max_m)).monospace().color(p.text_secondary).size(12.0), egui::Align::Max);
+                            Self::fixed_cell(ui, w_clk, RichText::new(format!("{:>4}/{:<4}", cur_m, max_m)).monospace().color(p.text_secondary).size(12.0), egui::Align::Max);
                             let (t_str, t_col) = if ca.temp.count > 0 {
                                 let tv = ca.temp.pick(mmode);
                                 let s = if show_all {
@@ -2350,13 +2358,13 @@ impl UapApp {
                             } else {
                                 (" --.- C".into(), p.text_muted)
                             };
-                            Self::fixed_cell(ui, 146.0, RichText::new(t_str).monospace().color(t_col).strong().size(12.0), egui::Align::Max);
+                            Self::fixed_cell(ui, w_tmp, RichText::new(t_str).monospace().color(t_col).strong().size(12.0), egui::Align::Max);
                             ui.end_row();
                         }
                     });
 
                     if !cpu_cluster_agg.is_empty() && cpu_src == SensorSource::ClusterZone {
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("CPU Cluster Sensors (no per-core HAL):").color(p.text_muted).size(11.0));
                             for (k, a) in cpu_cluster_agg {
@@ -2371,16 +2379,18 @@ impl UapApp {
                         });
                     }
 
-                    ui.add_space(16.0);
+                    ui.add_space(18.0);
                     Self::hairline(p, ui);
-                    ui.add_space(12.0);
+                    ui.add_space(14.0);
 
                     ui.label(RichText::new("MEMORY, CACHE & ZRAM BREAKDOWN").color(p.text_muted).strong().size(11.0));
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     if let Some(ref s) = latest {
                         let m = &s.memory;
                         let pct = if m.total_mb > 0.0 { m.used_mb / m.total_mb } else { 0.0 };
-                        egui::Grid::new("mem_grid").striped(true).num_columns(2).spacing([16.0, 7.0]).show(ui, |ui| {
+                        let w_ml = (avail * 0.46).clamp(185.0, 235.0);
+                        let w_mv = (avail * 0.50).clamp(215.0, 265.0);
+                        egui::Grid::new("mem_grid").striped(true).num_columns(2).spacing([20.0, 8.5]).show(ui, |ui| {
                             let rows: [(&str, String, bool); 6] = [
                                 ("RAM Used / Total", format!("{:>5.2} / {:.2} GB ({:>2.0}%)", m.used_mb / 1024.0, m.total_mb / 1024.0, pct * 100.0), true),
                                 ("Available / Free", format!("{:>5.2} GB (Free {:>4.0} MB)", m.available_mb / 1024.0, m.free_mb), false),
@@ -2390,17 +2400,23 @@ impl UapApp {
                                 ("GPU Memory (VRAM)", s.gpu_vram_mb.map(|v| format!("{:>6.1} MB", v)).unwrap_or_else(|| "  --.- MB".into()), true),
                             ];
                             for (lbl, val, bold) in rows {
-                                Self::fixed_cell(ui, 178.0, RichText::new(lbl).color(p.text_secondary).size(12.0), egui::Align::Min);
+                                Self::fixed_cell(ui, w_ml, RichText::new(lbl).color(p.text_secondary).size(12.0), egui::Align::Min);
                                 let mut rt = RichText::new(val).monospace().color(p.text_primary).size(12.5);
                                 if bold {
                                     rt = rt.strong();
                                 }
-                                Self::fixed_cell(ui, 214.0, rt, egui::Align::Max);
+                                Self::fixed_cell(ui, w_mv, rt, egui::Align::Max);
                                 ui.end_row();
                             }
                         });
-                        ui.add_space(8.0);
-                        ui.add(egui::ProgressBar::new(pct).desired_height(10.0).fill(semantic_load_bar(p, pct * 100.0)).show_percentage());
+                        ui.add_space(10.0);
+                        ui.add(
+                            egui::ProgressBar::new(pct)
+                                .desired_width((tbl_w).min(avail))
+                                .desired_height(10.0)
+                                .fill(semantic_load_bar(p, pct * 100.0))
+                                .show_percentage(),
+                        );
                     } else {
                         ui.label(RichText::new("Start Monitor to read memory.").color(p.text_muted).size(12.5));
                     }
@@ -2410,16 +2426,20 @@ impl UapApp {
                                         gpu_agg: &BTreeMap<String, MetricAgg>,
                                         npu_agg: &BTreeMap<String, MetricAgg>,
                                         extra_agg: &BTreeMap<String, MetricAgg>| {
+                    let avail = (ui.available_width() - 8.0).max(320.0);
+                    let w_z = (avail * 0.31).clamp(108.0, 152.0);
+                    let w_v = (avail * 0.20).clamp(74.0, 98.0);
+
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("GPU · NPU · SOC SUBSYSTEM SENSORS").color(p.text_muted).strong().size(11.0));
                         src_badge(ui, gpu_src);
                     });
-                    ui.add_space(6.0);
-                    egui::Grid::new("soc_zones_grid").striped(true).num_columns(4).spacing([10.0, 5.5]).show(ui, |ui| {
-                        Self::fixed_cell(ui, 96.0, RichText::new("Zone").color(p.text_muted).size(11.0).strong(), egui::Align::Min);
-                        Self::fixed_cell(ui, 64.0, RichText::new("Current").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
-                        Self::fixed_cell(ui, 64.0, RichText::new("Avg").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
-                        Self::fixed_cell(ui, 64.0, RichText::new("Peak").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
+                    ui.add_space(8.0);
+                    egui::Grid::new("soc_zones_grid").striped(true).num_columns(4).spacing([16.0, 7.5]).show(ui, |ui| {
+                        Self::fixed_cell(ui, w_z, RichText::new("Zone").color(p.text_muted).size(11.0).strong(), egui::Align::Min);
+                        Self::fixed_cell(ui, w_v, RichText::new("Current").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
+                        Self::fixed_cell(ui, w_v, RichText::new("Avg").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
+                        Self::fixed_cell(ui, w_v, RichText::new("Peak").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
                         ui.end_row();
                         let mut any_row = false;
                         for (grp_title, map) in [
@@ -2431,25 +2451,25 @@ impl UapApp {
                                 continue;
                             }
                             any_row = true;
-                            Self::fixed_cell(ui, 96.0, RichText::new(grp_title).color(p.text_muted).strong().size(9.5), egui::Align::Min);
-                            Self::fixed_cell(ui, 64.0, RichText::new("").size(9.5), egui::Align::Max);
-                            Self::fixed_cell(ui, 64.0, RichText::new("").size(9.5), egui::Align::Max);
-                            Self::fixed_cell(ui, 64.0, RichText::new("").size(9.5), egui::Align::Max);
+                            Self::fixed_cell(ui, w_z, RichText::new(grp_title).color(p.text_muted).strong().size(10.0), egui::Align::Min);
+                            Self::fixed_cell(ui, w_v, RichText::new("").size(10.0), egui::Align::Max);
+                            Self::fixed_cell(ui, w_v, RichText::new("").size(10.0), egui::Align::Max);
+                            Self::fixed_cell(ui, w_v, RichText::new("").size(10.0), egui::Align::Max);
                             ui.end_row();
                             for (k, a) in map {
-                                Self::fixed_cell(ui, 96.0, RichText::new(k).monospace().color(p.text_secondary).strong().size(12.0), egui::Align::Min);
-                                Self::fixed_cell(ui, 64.0, RichText::new(format!("{:>5.1} C", a.cur)).monospace().color(semantic_temp_text(p, a.cur)).strong().size(12.0), egui::Align::Max);
-                                Self::fixed_cell(ui, 64.0, RichText::new(format!("{:>5.1} C", a.avg())).monospace().color(p.text_secondary).size(11.5), egui::Align::Max);
-                                Self::fixed_cell(ui, 64.0, RichText::new(format!("{:>5.1} C", a.max)).monospace().color(semantic_temp_text(p, a.max)).strong().size(11.5), egui::Align::Max);
+                                Self::fixed_cell(ui, w_z, RichText::new(k).monospace().color(p.text_secondary).strong().size(12.5), egui::Align::Min);
+                                Self::fixed_cell(ui, w_v, RichText::new(format!("{:>5.1} C", a.cur)).monospace().color(semantic_temp_text(p, a.cur)).strong().size(12.5), egui::Align::Max);
+                                Self::fixed_cell(ui, w_v, RichText::new(format!("{:>5.1} C", a.avg())).monospace().color(p.text_secondary).size(12.0), egui::Align::Max);
+                                Self::fixed_cell(ui, w_v, RichText::new(format!("{:>5.1} C", a.max)).monospace().color(semantic_temp_text(p, a.max)).strong().size(12.0), egui::Align::Max);
                                 ui.end_row();
                             }
                         }
                         if !any_row {
                             for name in ["GPU0", "GPU1", "GPU2", "DDR / Modem"] {
-                                Self::fixed_cell(ui, 96.0, RichText::new(name).monospace().color(p.text_muted).size(12.0), egui::Align::Min);
-                                Self::fixed_cell(ui, 64.0, RichText::new(" --.- C").monospace().color(p.text_muted).size(12.0), egui::Align::Max);
-                                Self::fixed_cell(ui, 64.0, RichText::new(" --.- C").monospace().color(p.text_muted).size(12.0), egui::Align::Max);
-                                Self::fixed_cell(ui, 64.0, RichText::new(" --.- C").monospace().color(p.text_muted).size(12.0), egui::Align::Max);
+                                Self::fixed_cell(ui, w_z, RichText::new(name).monospace().color(p.text_muted).size(12.5), egui::Align::Min);
+                                Self::fixed_cell(ui, w_v, RichText::new(" --.- C").monospace().color(p.text_muted).size(12.5), egui::Align::Max);
+                                Self::fixed_cell(ui, w_v, RichText::new(" --.- C").monospace().color(p.text_muted).size(12.5), egui::Align::Max);
+                                Self::fixed_cell(ui, w_v, RichText::new(" --.- C").monospace().color(p.text_muted).size(12.5), egui::Align::Max);
                                 ui.end_row();
                             }
                         }
@@ -2459,6 +2479,12 @@ impl UapApp {
                 let render_power_and_meta = |ui: &mut egui::Ui,
                                              latest: &Option<PerfSample>,
                                              sensor_agg: &HashMap<String, MetricAgg>| {
+                    let avail = (ui.available_width() - 8.0).max(380.0);
+                    let w_lbl = (avail * 0.31).clamp(138.0, 174.0);
+                    let w_cur = (avail * 0.175).clamp(78.0, 98.0);
+                    let w_avg = (avail * 0.175).clamp(78.0, 98.0);
+                    let w_mm = (avail * 0.30).clamp(136.0, 172.0);
+
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("BATTERY POWER & THERMALS").color(p.text_muted).strong().size(11.0));
                         src_badge(ui, pwr_src);
@@ -2467,12 +2493,12 @@ impl UapApp {
                             ui.label(RichText::new(chg_st.label()).monospace().color(c_col).size(10.5).strong());
                         }
                     });
-                    ui.add_space(6.0);
-                    egui::Grid::new("pwr_grid").striped(true).num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
-                        Self::fixed_cell(ui, 134.0, RichText::new("Sensor").color(p.text_muted).size(11.0).strong(), egui::Align::Min);
-                        Self::fixed_cell(ui, 68.0, RichText::new("Current").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
-                        Self::fixed_cell(ui, 68.0, RichText::new("Avg").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
-                        Self::fixed_cell(ui, 122.0, RichText::new("Min / Peak").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
+                    ui.add_space(8.0);
+                    egui::Grid::new("pwr_grid").striped(true).num_columns(4).spacing([14.0, 8.0]).show(ui, |ui| {
+                        Self::fixed_cell(ui, w_lbl, RichText::new("Sensor").color(p.text_muted).size(11.0).strong(), egui::Align::Min);
+                        Self::fixed_cell(ui, w_cur, RichText::new("Current").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
+                        Self::fixed_cell(ui, w_avg, RichText::new("Avg").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
+                        Self::fixed_cell(ui, w_mm, RichText::new("Min / Peak").color(p.text_muted).size(11.0).strong(), egui::Align::Max);
                         ui.end_row();
                         let rows: [(&str, &str, &str, bool); 7] = [
                             ("power_w", "Battery Power", "W", false),
@@ -2485,7 +2511,7 @@ impl UapApp {
                         ];
                         for (k, label, unit, is_temp) in rows {
                             let agg = sensor_agg.get(k).copied();
-                            Self::fixed_cell(ui, 134.0, RichText::new(label).color(p.text_secondary).size(12.0), egui::Align::Min);
+                            Self::fixed_cell(ui, w_lbl, RichText::new(label).color(p.text_secondary).size(12.0), egui::Align::Min);
                             match agg {
                                 Some(a) if a.count > 0 => {
                                     let val_disp = a.pick(mmode);
@@ -2501,59 +2527,60 @@ impl UapApp {
                                             format!("{:>5.1} C", v)
                                         }
                                     };
-                                    Self::fixed_cell(ui, 68.0, RichText::new(fmt_v(val_disp)).monospace().color(col).strong().size(12.0), egui::Align::Max);
-                                    Self::fixed_cell(ui, 68.0, RichText::new(fmt_v(a.avg())).monospace().color(p.text_secondary).size(11.5), egui::Align::Max);
-                                    Self::fixed_cell(ui, 122.0, RichText::new(format!("{} / {}", fmt_v(a.min).trim(), fmt_v(a.max).trim())).monospace().color(p.text_muted).size(11.0), egui::Align::Max);
+                                    Self::fixed_cell(ui, w_cur, RichText::new(fmt_v(val_disp)).monospace().color(col).strong().size(12.5), egui::Align::Max);
+                                    Self::fixed_cell(ui, w_avg, RichText::new(fmt_v(a.avg())).monospace().color(p.text_secondary).size(12.0), egui::Align::Max);
+                                    Self::fixed_cell(ui, w_mm, RichText::new(format!("{} / {}", fmt_v(a.min).trim(), fmt_v(a.max).trim())).monospace().color(p.text_muted).size(11.5), egui::Align::Max);
                                 }
                                 _ => {
-                                    Self::fixed_cell(ui, 68.0, RichText::new("--").monospace().color(p.text_muted).size(12.0), egui::Align::Max);
-                                    Self::fixed_cell(ui, 68.0, RichText::new("--").monospace().color(p.text_muted).size(11.5), egui::Align::Max);
-                                    Self::fixed_cell(ui, 122.0, RichText::new("-- / --").monospace().color(p.text_muted).size(11.0), egui::Align::Max);
+                                    Self::fixed_cell(ui, w_cur, RichText::new("--").monospace().color(p.text_muted).size(12.5), egui::Align::Max);
+                                    Self::fixed_cell(ui, w_avg, RichText::new("--").monospace().color(p.text_muted).size(12.0), egui::Align::Max);
+                                    Self::fixed_cell(ui, w_mm, RichText::new("-- / --").monospace().color(p.text_muted).size(11.5), egui::Align::Max);
                                 }
                             }
                             ui.end_row();
                         }
                     });
 
-                    ui.add_space(16.0);
+                    ui.add_space(18.0);
                     Self::hairline(p, ui);
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
 
                     ui.label(RichText::new("SENSOR PROVENANCE & SURFACE").color(p.text_muted).strong().size(11.0));
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     let gpu_load_src = if latest.as_ref().and_then(|s| s.gpu_util_pct).is_some() {
                         SensorSource::SysfsDirect
                     } else {
                         SensorSource::Unavailable
                     };
-                    egui::Grid::new("prov_grid").striped(true).num_columns(2).spacing([12.0, 5.5]).show(ui, |ui| {
+                    egui::Grid::new("prov_grid").striped(true).num_columns(2).spacing([16.0, 7.5]).show(ui, |ui| {
                         for (lbl, src) in [
                             ("CPU Thermal Zones", cpu_src),
                             ("GPU Thermal Zones", gpu_src),
                             ("Battery Fuel Gauge", pwr_src),
                             ("GPU Utilization (sysfs)", gpu_load_src),
                         ] {
-                            Self::fixed_cell(ui, 175.0, RichText::new(lbl).color(p.text_secondary).size(11.5), egui::Align::Min);
+                            Self::fixed_cell(ui, 178.0, RichText::new(lbl).color(p.text_secondary).size(12.0), egui::Align::Min);
                             ui.horizontal(|ui| {
                                 src_badge(ui, src);
-                                ui.label(RichText::new(src.label()).color(p.text_muted).size(11.0));
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(src.label()).color(p.text_muted).size(11.5));
                             });
                             ui.end_row();
                         }
                     });
                     if let Some(ref s) = latest {
                         if !s.active_layer.is_empty() {
-                            ui.add_space(8.0);
-                            ui.add(egui::Label::new(RichText::new(format!("SurfaceFlinger: {}", s.active_layer)).monospace().color(p.text_muted).size(10.5)).truncate());
+                            ui.add_space(10.0);
+                            ui.add(egui::Label::new(RichText::new(format!("SurfaceFlinger: {}", s.active_layer)).monospace().color(p.text_muted).size(11.0)).truncate());
                         }
                     }
                 };
 
-                let ultra_wide = ui.available_width() >= 1240.0;
+                let ultra_wide = ui.available_width() >= 1220.0;
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     if ultra_wide {
                         ui.scope(|ui| {
-                            ui.spacing_mut().item_spacing.x = 16.0;
+                            ui.spacing_mut().item_spacing.x = 24.0;
                             ui.columns(3, |cols| {
                                 render_left(&mut cols[0], &latest, &self.core_agg, &self.cpu_cluster_agg);
                                 render_soc_zones(&mut cols[1], &self.gpu_agg, &self.npu_agg, &self.extra_agg);
@@ -2561,23 +2588,26 @@ impl UapApp {
                             });
                         });
                     } else if wide {
-                        ui.columns(2, |cols| {
-                            render_left(&mut cols[0], &latest, &self.core_agg, &self.cpu_cluster_agg);
-                            render_soc_zones(&mut cols[1], &self.gpu_agg, &self.npu_agg, &self.extra_agg);
-                            cols[1].add_space(16.0);
-                            Self::hairline(p, &mut cols[1]);
-                            cols[1].add_space(12.0);
-                            render_power_and_meta(&mut cols[1], &latest, &self.sensor_agg);
+                        ui.scope(|ui| {
+                            ui.spacing_mut().item_spacing.x = 22.0;
+                            ui.columns(2, |cols| {
+                                render_left(&mut cols[0], &latest, &self.core_agg, &self.cpu_cluster_agg);
+                                render_soc_zones(&mut cols[1], &self.gpu_agg, &self.npu_agg, &self.extra_agg);
+                                cols[1].add_space(18.0);
+                                Self::hairline(p, &mut cols[1]);
+                                cols[1].add_space(14.0);
+                                render_power_and_meta(&mut cols[1], &latest, &self.sensor_agg);
+                            });
                         });
                     } else {
                         render_left(ui, &latest, &self.core_agg, &self.cpu_cluster_agg);
-                        ui.add_space(16.0);
+                        ui.add_space(18.0);
                         Self::hairline(p, ui);
-                        ui.add_space(12.0);
+                        ui.add_space(14.0);
                         render_soc_zones(ui, &self.gpu_agg, &self.npu_agg, &self.extra_agg);
-                        ui.add_space(16.0);
+                        ui.add_space(18.0);
                         Self::hairline(p, ui);
-                        ui.add_space(12.0);
+                        ui.add_space(14.0);
                         render_power_and_meta(ui, &latest, &self.sensor_agg);
                     }
                 });
@@ -3113,8 +3143,8 @@ impl UapApp {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("UI & Font Scale").color(p.text_primary).size(12.5));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    for (lbl, val) in [("XL (125%)", 1.25_f32), ("Large (115%)", 1.15), ("Normal (105%)", 1.05), ("Compact (95%)", 0.95)] {
-                        let sel = (self.cfg.ui_scale - val).abs() < 0.02;
+                    for (lbl, val) in [("XL (120%)", 1.20_f32), ("Large (110%)", 1.10), ("Native (100%)", 1.00), ("Compact (90%)", 0.90)] {
+                        let sel = (self.cfg.ui_scale - val).abs() < 0.03;
                         if ui.add(self.segmented_btn(p, lbl, sel)).clicked() {
                             self.cfg.ui_scale = val;
                             Self::apply_style(ctx, &self.cfg);

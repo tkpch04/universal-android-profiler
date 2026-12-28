@@ -135,7 +135,9 @@ pub fn sanitize_setting(raw: &str, fallback: &str) -> (String, bool) {
 }
 
 pub fn apply_visuals(ctx: &egui::Context, cfg: &AppConfig) {
-    ctx.set_pixels_per_point(cfg.ui_scale.clamp(0.85, 1.5));
+    // Use zoom_factor instead of set_pixels_per_point so Windows native DPI (100%/125%/150%/200%
+    // across 1080p/1440p/4K monitors) is preserved automatically with zero layout overhead.
+    ctx.set_zoom_factor(cfg.ui_scale.clamp(0.85, 1.5));
     let pal = Palette::for_mode(cfg.dark_mode);
     let theme = if cfg.dark_mode { egui::Theme::Dark } else { egui::Theme::Light };
     ctx.set_theme(if cfg.dark_mode {
