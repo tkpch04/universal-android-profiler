@@ -246,6 +246,31 @@ impl AdbClient {
         }
     }
 
+    pub fn probe_setup_flags(&self, is_hyperos: bool) -> (bool, bool) {
+        if self.serial.is_none() {
+            return (false, false);
+        }
+        let res = self.shell(&[
+            "echo \"SEC=$(getprop persist.security.adbinput 2>/dev/null)\"; echo \"WIFI=$(settings get global adb_wifi_enabled 2>/dev/null)\"",
+        ]);
+        let mut sec = !is_hyperos;
+        let mut wifi = false;
+        if res.ok {
+            for line in res.stdout.lines() {
+                if let Some(v) = line.strip_prefix("SEC=") {
+                    if v.trim() == "1" {
+                        sec = true;
+                    }
+                } else if let Some(v) = line.strip_prefix("WIFI=") {
+                    if v.trim() == "1" {
+                        wifi = true;
+                    }
+                }
+            }
+        }
+        (sec, wifi)
+    }
+
     pub fn detect_max_refresh_hz(&self) -> u32 {
         let res = self.shell(&["dumpsys display 2>/dev/null | grep -E 'fps=|vsyncRate' | head -n 20"]);
         if res.ok {
@@ -466,6 +491,15 @@ impl AdbClient {
             format!("{}:5555", raw)
         };
         self.run(&["connect", &target], false)
+    }
+
+    pub fn pair_wireless(&self, addr: &str, code: &str) -> AdbResult {
+        self.run(&["pair", addr.trim(), code.trim()], false)
+    }
+
+    pub fn mdns_services(&self) -> Vec<(String, String, String)> {
+        let res = self.run(&["mdns", "services"], false);
+        if res.ok { parse_mdns_services(&res.stdout) } else { Vec::new() }
     }
 
     pub fn install_apk(&self, apk_path: &Path) -> AdbResult {
@@ -785,6 +819,20 @@ pub fn launch_self_update_helper(_staged_dir: &Path) -> Result<(), String> {
     Err("Self-update helper is only supported on Windows.".into())
 }
 
+pub fn parse_mdns_services(stdout: &str) -> Vec<(String, String, String)> {
+    stdout
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let mut cols = line.split_whitespace();
+            let inst = cols.next()?.to_string();
+            let svc = cols.next()?.to_string();
+            let addr = cols.next()?.to_string();
+            Some((inst, svc, addr))
+        })
+        .collect()
+}
+
 pub fn parse_devices_output(stdout: &str) -> Vec<DeviceEntry> {
     let mut devices = Vec::new();
     for raw in stdout.lines() {
@@ -875,5 +923,12 @@ mod tests {
             parse_windows_zip_from_expanded_assets(assets_html, repo).as_deref(),
             Some("https://github.com/tkpch04/universal-android-profiler/releases/download/v2.2.1/UAP-v2.2.1-windows-x64.zip")
         );
+
+        // mDNS services parser for Wireless Debugging QR pairing
+        let mdns = "List of discovered mdns services\nstudio-uap1a2b3c\t_adb-tls-pairing._tcp\t192.168.1.5:37891\nadb-cbbcf157-xyz\t_adb-tls-connect._tcp\t192.168.1.5:35017\n";
+        let svcs = parse_mdns_services(mdns);
+        assert_eq!(svcs.len(), 2);
+        assert_eq!(svcs[0], ("studio-uap1a2b3c".into(), "_adb-tls-pairing._tcp".into(), "192.168.1.5:37891".into()));
+        assert_eq!(svcs[1].2, "192.168.1.5:35017");
     }
 }

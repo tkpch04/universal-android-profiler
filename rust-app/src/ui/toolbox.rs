@@ -10,11 +10,14 @@ impl UapApp {
             ui.add_space(10.0);
             Self::hairline(p, ui);
 
-            // 1-Click Auto Wireless ADB (IPv4 & IPv6)
+            // 1-Click Auto Wireless ADB (USB -> Wi-Fi) + Wireless QR Pairing (Zero-Cable)
             ui.add_space(12.0);
             Self::section_label(p, ui, "WIRELESS ADB");
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(!self.busy && self.adb.serial.is_some(), self.accent_button("Auto-Connect Wi-Fi")).clicked() {
+                if ui.add_enabled(!self.busy && self.adb.adb_path.is_some(), self.accent_button("Pair via QR Code")).clicked() {
+                    self.start_qr_pairing();
+                }
+                if ui.add_enabled(!self.busy && self.adb.serial.is_some(), Self::subtle_button(p, "Auto-Connect Wi-Fi (USB)")).clicked() {
                     self.auto_connect_wireless();
                 }
                 ui.add_space(6.0);

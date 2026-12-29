@@ -191,6 +191,31 @@ pub const TWEAKS: &[Tweak] = &[
         ],
     },
     Tweak {
+        id: "exp_joyose_clear",
+        name: "Reset Joyose Thermal Cache (Temporary)",
+        category: "Experimental & Advanced",
+        description: "Clears com.xiaomi.joyose cloud thermal/FPS throttle cache via 'pm clear'. Safe for Game Turbo; automatically re-syncs later or after reboot.",
+        default_enabled: false,
+        experimental: true,
+        hyperos_only: true,
+        commands: &[&["shell", "pm", "clear", "com.xiaomi.joyose"]],
+        revert_commands: &[&["shell", "pm", "enable", "--user", "0", "com.xiaomi.joyose"]],
+    },
+    Tweak {
+        id: "exp_joyose_disable",
+        name: "Suspend Joyose Thermal FPS Cap (Until Re-Enabled)",
+        category: "Experimental & Advanced",
+        description: "Removes com.xiaomi.joyose for user 0 (HyperOS 2/3 blocks pm disable-user) and restores it cleanly via 'install-existing' on Revert. USE A PHONE COOLER (<43C batt).",
+        default_enabled: false,
+        experimental: true,
+        hyperos_only: true,
+        commands: &[&["shell", "pm", "uninstall", "-k", "--user", "0", "com.xiaomi.joyose"]],
+        revert_commands: &[
+            &["shell", "cmd", "package", "install-existing", "com.xiaomi.joyose"],
+            &["shell", "pm", "enable", "--user", "0", "com.xiaomi.joyose"],
+        ],
+    },
+    Tweak {
         id: "exp_phantom_killer",
         name: "Disable Android Phantom Process Killer",
         category: "Experimental & Advanced",
@@ -401,7 +426,7 @@ pub const MAINTENANCE_TASKS: &[MaintenanceTask] = &[
 
 #[derive(Serialize)]
 struct Snapshot<'a> {
-    tool: &'static str,
+    tool: String,
     author: &'static str,
     captured_at: String,
     device: &'a DeviceInfo,
@@ -414,7 +439,7 @@ pub fn export_snapshot(
     dest: &Path,
 ) -> Result<(), String> {
     let snap = Snapshot {
-        tool: "Universal Android Profiler (UAP) v2.2.0",
+        tool: format!("Universal Android Profiler (UAP) v{}", crate::config::APP_VERSION),
         author: "Timothy Kenneth",
         captured_at: chrono::Local::now().to_rfc3339(),
         device: info,

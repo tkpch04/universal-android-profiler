@@ -179,8 +179,9 @@ impl eframe::App for UapApp {
                 NavTab::About => self.ui_about(ui, ctx),
             });
 
-        // Welcome & Setup Modal
+        // Welcome & Setup Modal + Wireless QR Pairing Modal
         self.ui_welcome_modal(ctx);
+        self.ui_qr_modal(ctx);
 
         // Confirmation Modal (with dimmed focus scrim)
         if let Some((title, body, _)) = self.confirm_modal.as_ref().map(|(t, b, _)| (t.clone(), b.clone(), ())) {

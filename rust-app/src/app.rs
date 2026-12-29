@@ -91,6 +91,15 @@ pub(crate) struct CoreAgg {
     pub(crate) temp: MetricAgg,
 }
 
+pub(crate) struct QrPairSession {
+    pub(crate) qr_matrix: Vec<bool>,
+    pub(crate) qr_width: usize,
+    pub(crate) status: String,
+    pub(crate) done: bool,
+    pub(crate) error: bool,
+    pub(crate) stop: Arc<AtomicBool>,
+}
+
 pub(crate) enum BgMsg {
     Log(String),
     Status(String),
@@ -101,6 +110,15 @@ pub(crate) enum BgMsg {
         active_serial: Option<String>,
         info: DeviceInfo,
         error: Option<String>,
+    },
+    SetupFlags {
+        security_ok: bool,
+        wireless_ok: bool,
+    },
+    QrPairStatus {
+        status: String,
+        done: bool,
+        error: bool,
     },
     PackageStates(HashMap<String, String>),
     PerfTick(PerfSample),
@@ -134,6 +152,9 @@ pub(crate) struct UapApp {
     // Welcome / Onboarding & Native Chrome
     pub(crate) welcome_open: bool,
     pub(crate) welcome_dont_show: bool,
+    pub(crate) welcome_active: Arc<AtomicBool>,
+    pub(crate) adb_security_ok: bool,
+    pub(crate) adb_wireless_ok: bool,
     pub(crate) titlebar_applied: bool,
     pub(crate) active_preset: Option<String>,
 
@@ -176,8 +197,9 @@ pub(crate) struct UapApp {
     pub(crate) update_status: Option<(bool, String)>,
     pub(crate) pending_self_update_exit: bool,
 
-    // Confirm modal
+    // Confirm & QR pairing modals
     pub(crate) confirm_modal: Option<(String, String, ConfirmAction)>,
+    pub(crate) qr_pair: Option<QrPairSession>,
 
     pub(crate) tx: Sender<BgMsg>,
     pub(crate) rx: Receiver<BgMsg>,
@@ -222,6 +244,9 @@ impl UapApp {
             logs: Vec::new(),
             welcome_open,
             welcome_dont_show: !welcome_open,
+            welcome_active: Arc::new(AtomicBool::new(welcome_open)),
+            adb_security_ok: false,
+            adb_wireless_ok: false,
             titlebar_applied: false,
             active_preset: None,
             tweak_checked,
@@ -258,6 +283,7 @@ impl UapApp {
             update_status: None,
             pending_self_update_exit: false,
             confirm_modal: None,
+            qr_pair: None,
             tx,
             rx,
         };
@@ -268,9 +294,12 @@ impl UapApp {
     pub(crate) fn start_adb_watcher(&self) {
         let tx = self.tx.clone();
         let stop = self.watcher_stop.clone();
+        let welcome_active = self.welcome_active.clone();
         let mut adb = self.adb.clone();
         std::thread::spawn(move || {
             let mut last_sig = String::from("__INIT__");
+            let mut last_flags = (false, false);
+            let mut last_is_hyperos = true;
             while !stop.load(Ordering::Relaxed) {
                 if adb.adb_path.is_some() {
                     if let Ok(devs) = adb.list_devices() {
@@ -291,6 +320,10 @@ impl UapApp {
                                 let active = keep.unwrap_or_else(|| ready[0].serial.clone());
                                 adb.serial = Some(active.clone());
                                 let info = adb.get_device_info();
+                                last_is_hyperos = info.is_hyperos;
+                                let (sec_ok, wifi_prop) = adb.probe_setup_flags(last_is_hyperos);
+                                let wireless_ok = wifi_prop || ready.iter().any(|d| d.is_wireless());
+                                last_flags = (sec_ok, wireless_ok);
                                 let model = info.model.clone();
                                 let _ = tx.send(BgMsg::Log(format!("[Auto-ADB] Connected: {} ({})", model, active)));
                                 let _ = tx.send(BgMsg::DevicesUpdated {
@@ -299,6 +332,7 @@ impl UapApp {
                                     info,
                                     error: None,
                                 });
+                                let _ = tx.send(BgMsg::SetupFlags { security_ok: sec_ok, wireless_ok });
                                 let _ = tx.send(BgMsg::Progress(1.0));
                                 let _ = tx.send(BgMsg::Status(format!("Connected: {} ({})", model, active)));
                             } else {
@@ -309,19 +343,31 @@ impl UapApp {
                                     "Listening for ADB devices... Plug in any Android device via USB or connect Wireless ADB."
                                 };
                                 adb.serial = None;
+                                last_flags = (false, false);
                                 let _ = tx.send(BgMsg::DevicesUpdated {
                                     devices: devs,
                                     active_serial: None,
                                     info: DeviceInfo::default(),
                                     error: Some(msg.into()),
                                 });
+                                let _ = tx.send(BgMsg::SetupFlags { security_ok: false, wireless_ok: false });
                                 let _ = tx.send(BgMsg::Progress(0.0));
                                 let _ = tx.send(BgMsg::Status("Listening for ADB devices...".into()));
+                            }
+                        } else if welcome_active.load(Ordering::Relaxed)
+                            && adb.serial.is_some()
+                            && !(last_flags.0 && last_flags.1)
+                        {
+                            let (sec_ok, wifi_prop) = adb.probe_setup_flags(last_is_hyperos);
+                            let wireless_ok = wifi_prop || devs.iter().any(|d| d.state == "device" && d.is_wireless());
+                            if (sec_ok, wireless_ok) != last_flags {
+                                last_flags = (sec_ok, wireless_ok);
+                                let _ = tx.send(BgMsg::SetupFlags { security_ok: sec_ok, wireless_ok });
                             }
                         }
                     }
                 }
-                for _ in 0..20 {
+                for _ in 0..15 {
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }
@@ -406,6 +452,17 @@ impl UapApp {
                     self.adb.serial = active_serial;
                     self.device_info = info;
                     self.conn_error = error;
+                }
+                BgMsg::SetupFlags { security_ok, wireless_ok } => {
+                    self.adb_security_ok = security_ok;
+                    self.adb_wireless_ok = wireless_ok;
+                }
+                BgMsg::QrPairStatus { status, done, error } => {
+                    if let Some(ref mut qr) = self.qr_pair {
+                        qr.status = status;
+                        qr.done = done;
+                        qr.error = error;
+                    }
                 }
                 BgMsg::PackageStates(map) => self.package_states = map,
                 BgMsg::WifiIpDetected(ip) => self.wifi_ip = ip,
@@ -556,6 +613,8 @@ impl UapApp {
                         let _ = tx.send(BgMsg::Log(format!("[OK] Active device: {}", active)));
                         let _ = tx.send(BgMsg::Progress(0.65));
                         let info = adb.get_device_info();
+                        let (security_ok, wifi_prop) = adb.probe_setup_flags(info.is_hyperos);
+                        let wireless_ok = wifi_prop || ready.iter().any(|d| d.is_wireless());
                         let model = info.model.clone();
                         let _ = tx.send(BgMsg::DevicesUpdated {
                             devices: devs,
@@ -563,6 +622,7 @@ impl UapApp {
                             info,
                             error: None,
                         });
+                        let _ = tx.send(BgMsg::SetupFlags { security_ok, wireless_ok });
                         let _ = tx.send(BgMsg::Progress(1.0));
                         let _ = tx.send(BgMsg::Status(format!("Connected: {} ({})", model, active)));
                     } else {
@@ -579,6 +639,7 @@ impl UapApp {
                             info: DeviceInfo::default(),
                             error: Some(msg.into()),
                         });
+                        let _ = tx.send(BgMsg::SetupFlags { security_ok: false, wireless_ok: false });
                         let _ = tx.send(BgMsg::Progress(0.0));
                         let _ = tx.send(BgMsg::Status("Not connected".into()));
                     }
@@ -696,6 +757,216 @@ impl UapApp {
                 let _ = tx.send(BgMsg::Progress(0.0));
             }
             let _ = tx.send(BgMsg::Busy(false));
+        });
+    }
+
+    pub(crate) fn cancel_qr_pairing(&mut self) {
+        if let Some(qr) = self.qr_pair.take() {
+            qr.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn start_qr_pairing(&mut self) {
+        self.cancel_qr_pairing();
+        let now_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(1);
+        let seed = now_ns ^ ((std::process::id() as u128) << 32);
+        let svc_name = format!("studio-uap{:06x}", (seed & 0x00ff_ffff) as u32);
+        let pass = format!("{:08x}", ((seed >> 24) & 0xffff_ffff) as u32);
+        let payload = format!("WIFI:T:ADB;S:{};P:{};;", svc_name, pass);
+
+        let Ok(code) = qrcode::QrCode::new(payload.as_bytes()) else {
+            self.push_log("[ERROR] Failed to generate QR code.");
+            return;
+        };
+        let qr_width = code.width();
+        let qr_matrix: Vec<bool> = code
+            .into_colors()
+            .into_iter()
+            .map(|c| c == qrcode::Color::Dark)
+            .collect();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        self.qr_pair = Some(QrPairSession {
+            qr_matrix,
+            qr_width,
+            status: "Waiting for phone to scan QR code...".into(),
+            done: false,
+            error: false,
+            stop: stop.clone(),
+        });
+
+        let tx = self.tx.clone();
+        let adb = self.adb.clone();
+        self.push_log(format!("[QR Pair] Listening on mDNS for '{}'...", svc_name));
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            while !stop.load(Ordering::Relaxed) && started.elapsed() < Duration::from_secs(120) {
+                let svcs = adb.mdns_services();
+                let mut matches: Vec<String> = svcs
+                    .into_iter()
+                    .filter(|(inst, svc, _)| {
+                        svc.contains("_adb-tls-pairing") && (inst == &svc_name || inst.starts_with(&svc_name))
+                    })
+                    .map(|(_, _, addr)| addr)
+                    .collect();
+                // Prefer IPv4 (`192.168.x.x:port`) over link-local/IPv6 if both are advertised
+                matches.sort_by_key(|a| if a.matches(':').count() == 1 { 0 } else { 1 });
+
+                if let Some(first_addr) = matches.first().cloned() {
+                    let _ = tx.send(BgMsg::QrPairStatus {
+                        status: format!("Scanned! Pairing with {}...", first_addr),
+                        done: false,
+                        error: false,
+                    });
+                    // Wait briefly for Android's TLS pairing listener to finish binding after mDNS publish
+                    std::thread::sleep(Duration::from_millis(450));
+
+                    let mut paired_host = String::new();
+                    let mut paired_ok = false;
+                    let mut last_err = String::new();
+
+                    for attempt in 1..=4 {
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let cur_matches: Vec<String> = adb
+                            .mdns_services()
+                            .into_iter()
+                            .filter(|(inst, svc, _)| {
+                                svc.contains("_adb-tls-pairing") && (inst == &svc_name || inst.starts_with(&svc_name))
+                            })
+                            .map(|(_, _, addr)| addr)
+                            .collect();
+                        let raw_addr = cur_matches
+                            .iter()
+                            .find(|a| a.matches(':').count() == 1)
+                            .or_else(|| cur_matches.first())
+                            .cloned()
+                            .unwrap_or_else(|| first_addr.clone());
+
+                        // Ensure bare IPv6 (`fe80::1:37891`) has brackets around host
+                        let pair_addr = if raw_addr.matches(':').count() > 1 && !raw_addr.starts_with('[') {
+                            match raw_addr.rsplit_once(':') {
+                                Some((h, p)) => format!("[{}]:{}", h, p),
+                                None => raw_addr.clone(),
+                            }
+                        } else {
+                            raw_addr.clone()
+                        };
+                        let host = pair_addr.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or_default();
+
+                        let p_res = adb.pair_wireless(&pair_addr, &pass);
+                        let combined = p_res.combined();
+                        let _ = tx.send(BgMsg::Log(format!("[QR Pair #{}/4] adb pair {}: {}", attempt, pair_addr, combined)));
+                        if p_res.ok || combined.to_lowercase().contains("successfully paired") {
+                            paired_ok = true;
+                            paired_host = host;
+                            break;
+                        }
+                        last_err = combined.lines().next().unwrap_or("pairing failed").to_string();
+                        if attempt < 4 {
+                            let _ = tx.send(BgMsg::QrPairStatus {
+                                status: format!("Retrying pairing ({}/4) with {}...", attempt + 1, pair_addr),
+                                done: false,
+                                error: false,
+                            });
+                            std::thread::sleep(Duration::from_millis(750));
+                        }
+                    }
+
+                    if !paired_ok {
+                        let hint = if last_err.contains("protocol fault") {
+                            "Pairing refused by phone/firewall (check same Wi-Fi, no VPN, Windows Firewall allows adb.exe)."
+                        } else {
+                            &last_err
+                        };
+                        let _ = tx.send(BgMsg::QrPairStatus {
+                            status: format!("Pairing failed: {}", hint),
+                            done: true,
+                            error: true,
+                        });
+                        return;
+                    }
+                    let host = paired_host;
+
+                    let _ = tx.send(BgMsg::QrPairStatus {
+                        status: "Paired! Connecting wireless ADB...".into(),
+                        done: false,
+                        error: false,
+                    });
+                    let mut connected_serial: Option<String> = None;
+                    for _ in 0..14 {
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(750));
+                        // 1. Check if mDNS advertises _adb-tls-connect on the same host and connect explicitly
+                        let cur_svcs = adb.mdns_services();
+                        if let Some((_, _, conn_addr)) = cur_svcs.iter().find(|(_, svc, a)| {
+                            svc.contains("_adb-tls-connect") && (!host.is_empty() && a.starts_with(&host))
+                        }) {
+                            let c_res = adb.connect_wireless(conn_addr);
+                            let _ = tx.send(BgMsg::Log(format!("[QR Pair] adb connect {}: {}", conn_addr, c_res.combined())));
+                        }
+                        if let Ok(devs) = adb.list_devices() {
+                            if let Some(serial) = devs
+                                .iter()
+                                .find(|d| {
+                                    d.state == "device"
+                                        && d.is_wireless()
+                                        && (host.is_empty() || d.serial.starts_with(&host) || d.serial.contains("_adb-tls-connect"))
+                                })
+                                .map(|d| d.serial.clone())
+                            {
+                                connected_serial = Some(serial.clone());
+                                let mut adb_w = adb.clone();
+                                adb_w.serial = Some(serial.clone());
+                                let info = adb_w.get_device_info();
+                                let (security_ok, _) = adb_w.probe_setup_flags(info.is_hyperos);
+                                let model = info.model.clone();
+                                let _ = tx.send(BgMsg::DevicesUpdated {
+                                    devices: devs,
+                                    active_serial: Some(serial),
+                                    info,
+                                    error: None,
+                                });
+                                let _ = tx.send(BgMsg::SetupFlags { security_ok, wireless_ok: true });
+                                let _ = tx.send(BgMsg::Status(format!("Wireless ADB connected: {}", model)));
+                                let _ = tx.send(BgMsg::QrPairStatus {
+                                    status: format!("Connected to {} via Wi-Fi!", model),
+                                    done: true,
+                                    error: false,
+                                });
+                                break;
+                            }
+                        }
+                    }
+                    if connected_serial.is_none() {
+                        let _ = tx.send(BgMsg::QrPairStatus {
+                            status: "Paired! If not connected yet, enter IP:Port shown under Wireless debugging.".into(),
+                            done: true,
+                            error: false,
+                        });
+                    }
+                    return;
+                }
+                for _ in 0..8 {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            if !stop.load(Ordering::Relaxed) {
+                let _ = tx.send(BgMsg::QrPairStatus {
+                    status: "QR timed out - click Regenerate QR to try again.".into(),
+                    done: true,
+                    error: true,
+                });
+            }
         });
     }
 

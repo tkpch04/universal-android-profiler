@@ -31,6 +31,7 @@ impl UapApp {
         ui.add_space(10.0);
         Self::hairline(p, ui);
 
+        let mut restore_single: Option<&'static crate::tweaks::Tweak> = None;
         egui::ScrollArea::vertical().max_height(ui.available_height() - 52.0).show(ui, |ui| {
             for cat in ["Display & UI", "Gaming & Performance", "Privacy & Telemetry", "Experimental & Advanced"] {
                 let is_exp = cat == "Experimental & Advanced";
@@ -61,6 +62,11 @@ impl UapApp {
                         ui.add_enabled_ui(enabled_for_oem, |ui| {
                             if ui.checkbox(&mut checked, RichText::new(label_text).color(p.text_primary).strong().size(13.0)).changed() {
                                 self.tweak_checked.insert(t.id.to_string(), checked);
+                                if checked && t.id == "exp_joyose_clear" {
+                                    self.tweak_checked.insert("exp_joyose_disable".into(), false);
+                                } else if checked && t.id == "exp_joyose_disable" {
+                                    self.tweak_checked.insert("exp_joyose_clear".into(), false);
+                                }
                             }
                         });
                         if t.id == "refresh_lock" {
@@ -83,6 +89,13 @@ impl UapApp {
                         }
                         if t.experimental {
                             ui.label(RichText::new("EXPERIMENTAL").color(DANGER).size(9.5).strong());
+                        }
+                        if matches!(t.id, "exp_joyose_disable" | "exp_powerkeeper")
+                            && ui
+                                .add_enabled(!self.busy && self.adb.serial.is_some() && enabled_for_oem, Self::subtle_button(p, "Restore"))
+                                .clicked()
+                        {
+                            restore_single = Some(t);
                         }
                     });
                     ui.indent(t.id, |ui| {
@@ -190,9 +203,19 @@ impl UapApp {
             ui.add_space(10.0);
         });
 
+        if let Some(t) = restore_single {
+            let steps: Vec<_> = t
+                .revert_commands
+                .iter()
+                .map(|c| (format!("Restore {}", t.name), c.iter().map(|s| s.to_string()).collect()))
+                .collect();
+            self.run_batch(steps, format!("Restore {}", t.name), true);
+        }
+
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            if ui.add_enabled(!self.busy && self.adb.serial.is_some(), self.accent_button("Apply Selected Tweaks")).clicked() {
+            let can_run = !self.busy && self.adb.serial.is_some();
+            if ui.add_enabled(can_run, self.accent_button("Apply Selected Tweaks")).clicked() {
                 let hz = self.effective_target_hz();
                 let mut steps = Vec::new();
                 for t in TWEAKS {
@@ -204,8 +227,21 @@ impl UapApp {
                     self.run_batch(steps, "Apply Selected Tweaks".into(), true);
                 }
             }
+            if ui.add_enabled(can_run, Self::subtle_button(p, "Revert Selected")).clicked() {
+                let mut steps = Vec::new();
+                for t in TWEAKS {
+                    if (!t.hyperos_only || is_hyperos) && *self.tweak_checked.get(t.id).unwrap_or(&false) {
+                        for c in t.revert_commands {
+                            steps.push((format!("Revert {}", t.name), c.iter().map(|s| s.to_string()).collect()));
+                        }
+                    }
+                }
+                if !steps.is_empty() {
+                    self.run_batch(steps, "Revert Selected Tweaks".into(), true);
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(!self.busy && self.adb.serial.is_some(), Self::danger_outline_button("Revert All Defaults")).clicked() {
+                if ui.add_enabled(can_run, Self::danger_outline_button("Revert All Defaults")).clicked() {
                     self.confirm_modal = Some((
                         "Revert All Tweaks".into(),
                         "Reset all tweaks back to stock defaults?".into(),
